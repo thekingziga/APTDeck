@@ -227,3 +227,14 @@ Discord `/run` (gated), agent self-update.
       `OpenRC` / `cron` services on Fedora, Arch, openSUSE, and Alpine.
     - **Add host** page in Web UI now offers: Option A (universal one-line native installer), Option B (direct
       `.deb` `apt-get install` snippet), and a **⬇ Download .deb** button.
+
+### 2026-12-20 — Session 7 (Complete Handoff Doc `ALL.md`)
+- User asked for a separate `ALL.md` capturing all project context, owner requirements, architecture,
+  implementation details, history, and open items so any AI agent can pick up immediately if context/limits hit.
+- Created `ALL.md` at the repo root covering: requirements & rules, `v0.2.2` file-by-file map, SQLite schema
+  & `DEFAULT_POLICY`, security model & invariants, WS/RPC protocol, agent auto-update & CLI, Hub-only Docker &
+  native `.deb` builder, full session history (Sessions 1–6), ready-to-paste `.github/workflows/docker.yml`
+  and `ci.yml` fixes (blocked locally by PAT lacking `workflow` scope), Windows dev gotchas, verification
+  commands, roadmap, and deploy cheat sheet.
+- Next steps: user to update `.github/workflows/docker.yml` and `ci.yml` in GitHub UI, then tag/push `v0.2.2`
+  to publish the Hub-only image to Docker Hub; smoke-test the generated `.deb` on a real Debian/RPi host.
