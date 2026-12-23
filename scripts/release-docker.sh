@@ -9,17 +9,17 @@ cd "$ROOT"
 USER_NS="${1:-thekingziga}"
 VERSION=$(node -p "require('./package.json').version")
 
-echo "Building & pushing $USER_NS/update-center-hub:$VERSION (+ :latest)…"
+echo "Building & pushing $USER_NS/aptdeck:$VERSION (+ :latest)…"
 
-if ! docker buildx inspect uc-builder >/dev/null 2>&1; then
-  docker buildx create --use --name uc-builder
+if ! docker buildx inspect aptdeck-builder >/dev/null 2>&1; then
+  docker buildx create --use --name aptdeck-builder
 else
-  docker buildx use uc-builder
+  docker buildx use aptdeck-builder
 fi
 
 docker buildx build --platform linux/amd64,linux/arm64,linux/arm/v7 \
-  -t "$USER_NS/update-center-hub:$VERSION" \
-  -t "$USER_NS/update-center-hub:latest" \
+  -t "$USER_NS/aptdeck:$VERSION" \
+  -t "$USER_NS/aptdeck:latest" \
   --push .
 
-echo "Published $USER_NS/update-center-hub:$VERSION to Docker Hub!"
+echo "Published $USER_NS/aptdeck:$VERSION to Docker Hub!"

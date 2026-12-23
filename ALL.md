@@ -1,8 +1,23 @@
-# Update Center — Complete Project Handoff (`ALL.md`)
+# AptDeck — Complete Project Handoff (`ALL.md`)
 
 > **Read this file to pick up immediately where the previous AI agent left off.**
 > This is the single self-contained reference covering what the owner asked for, every architectural and implementation decision, the full file map, exact protocols, security invariants, history, open issues, and Windows/GitHub gotchas.
 > Also follow `AGENTS.md`: append a dated entry to the **Conversation log** in `CONTEXT.md` at the end of every session.
+
+> ## v0.3.0 (2026-12-23): Update Center is now AptDeck
+> - **Same project, new name.** The local folder is still `PROJECT/Update_Center`. The app in
+>   `PROJECT/auto-updater_thing` (Next.js + Go) is a retired prototype: do not continue it.
+> - **Roles:** `users.role` = `viewer` / `operator` / `admin` (accounts from before are admins). `route()` in `server/api.js`
+>   sets the lowest role: GET defaults to viewer, everything else to admin unless the route names a lower one. Job kinds,
+>   hooks and RPC actions are checked again in the handler; the terminal in `server/ui.js`. CSS only hides buttons.
+> - **Team:** `/api/users`, Settings -> Team. You cannot change yourself there, so one admin always remains. Role and password
+>   changes and removal close live connections (`disconnectUser`, WebSocket code 4001).
+> - **Audit:** sign-ins, team, policy, tags, host removal and install commands go to the `events` table with the username.
+> - **Recovery:** `server/reset-password.js <username>`.
+> - **Old names kept on purpose:** the hub still serves `/agent/uc-agent.py`, and the agent falls back to
+>   `/etc/update-center/agent.json`, so pre-0.3.0 agents update themselves. `install.sh` and the `.deb` move them to the new name.
+> - **Tested in containers:** fresh install, 0.2.2 agent self-update, both migrations, a real apt security upgrade, the browser
+>   terminal, roles. **Not tested:** systemd service on a real machine, real reboot, Discord.
 
 ---
 
@@ -19,19 +34,19 @@
   - Discord notifications (webhook or bot) **and** a slash-command bot with interactive Approve/Deny buttons for reboots and poweroffs.
   - **Automatic agent updates** whenever a newer agent is pushed to the Hub, plus manual update by command (Web UI, Discord, Linux CLI).
 - **Non-Negotiable Rules (from owner & `AGENTS.md`):**
-  1. **Hub-only Docker:** ONLY the Hub/website runs in Docker (`thekingziga/update-center-hub`). Agents must **NOT** run in Docker — they are normal `.deb` packages (Debian/Ubuntu/RPi OS) or native Linux services (`systemd` / `OpenRC` / `cron` on other distros).
-  2. **Agent constraints:** `agent/uc-agent.py` must stay a single Python 3 file, **standard library only**, compatible with **Python 3.7+**.
+  1. **Hub-only Docker:** ONLY the Hub/website runs in Docker (`thekingziga/aptdeck`). Agents must **NOT** run in Docker — they are normal `.deb` packages (Debian/Ubuntu/RPi OS) or native Linux services (`systemd` / `OpenRC` / `cron` on other distros).
+  2. **Agent constraints:** `agent/aptdeck-agent.py` must stay a single Python 3 file, **standard library only**, compatible with **Python 3.7+**.
   3. **Hub constraints:** Node.js `>=22.13` ESM, **no build step**, vanilla JS frontend in `public/`.
   4. **Never weaken the security model** (see Section 3.2).
   5. **Save all context to files:** append a dated entry to `CONTEXT.md`'s Conversation log at the end of every session.
 
 ---
 
-## 2. Current State & Repository Layout (`v0.2.2`, commit `1ad96e5`)
+## 2. Current State & Repository Layout (`v0.3.0`)
 
-- **GitHub Repository:** `https://github.com/thekingziga/Update-Center` (branch `main`)
+- **GitHub Repository:** `https://github.com/thekingziga/aptdeck` (branch `main`)
 - **Local Workspace:** `D:\Users\zigav\Documents\PROJECT\Update_Center` (replaced the old Next.js + Go prototype in Session 4; clean git repo tracking `origin/main`)
-- **Version:** `0.2.2` (in both `package.json` and `agent/uc-agent.py`; latest git tag currently pushed is `v0.2.1` — `v0.2.2` is not tagged yet pending the `docker.yml` update in Section 5).
+- **Version:** `0.3.0` (in `package.json` and `agent/aptdeck-agent.py`; tag `v0.3.0`).
 - **Dependencies (`package.json`):** `@xterm/addon-fit` (`^0.11.0`), `@xterm/xterm` (`^6.0.0`), `discord.js` (`^14.27.0`), `ws` (`^8.22.0` — patched via `npm audit fix`, **0 vulnerabilities**). Uses built-in `node:sqlite`, `node:crypto`, `node:zlib`, `node:http`, `node:test`.
 
 ### Complete File Map
@@ -54,14 +69,14 @@
 | `.github/workflows/docker.yml` | Multi-arch Docker Hub release workflow on `v*` tags (**NEEDS MANUAL EDIT on GitHub** — see Section 5). |
 | `.github/ISSUE_TEMPLATE/bug_report.md` | GitHub bug report template. |
 | `.claude/settings.json` | Claude Code Stop hook invoking `scripts/save-transcript.py`. |
-| **`server/index.js`** | HTTP server, static file serving (explicit `EXTRA` map for `/install.sh`, `/agent/uc-agent.py`, `/vendor/xterm.*`), dynamic `.deb` endpoint `/agent/update-center-agent.deb`, security headers/CSP, `HEAD` support & `405` guard, WebSocket upgrade handler (`/ws/agent`, `/ws/ui` with Origin check), startup `failOrphanedJobs()`, graceful `SIGINT`/`SIGTERM` shutdown (Discord, WS, HTTP, SQLite). |
-| **`server/db.js`** | Built-in `node:sqlite` (`DatabaseSync`) setup, schema creation + `ALTER TABLE` migration for `hosts.tags`, `DEFAULT_POLICY`, row helpers (`hostRow`, `getHost`, `listHosts`, `findHostByName`, `setHostJson`, `jobRow`, `logEvent`, `closeDb`), `bundledAgent()` (mtime-cached version + 12-char SHA-256 of `agent/uc-agent.py`), `isAgentOutdated()`. |
+| **`server/index.js`** | HTTP server, static file serving (explicit `EXTRA` map for `/install.sh`, `/agent/aptdeck-agent.py`, `/vendor/xterm.*`), dynamic `.deb` endpoint `/agent/aptdeck-agent.deb`, security headers/CSP, `HEAD` support & `405` guard, WebSocket upgrade handler (`/ws/agent`, `/ws/ui` with Origin check), startup `failOrphanedJobs()`, graceful `SIGINT`/`SIGTERM` shutdown (Discord, WS, HTTP, SQLite). |
+| **`server/db.js`** | Built-in `node:sqlite` (`DatabaseSync`) setup, schema creation + `ALTER TABLE` migration for `hosts.tags`, `DEFAULT_POLICY`, row helpers (`hostRow`, `getHost`, `listHosts`, `findHostByName`, `setHostJson`, `jobRow`, `logEvent`, `closeDb`), `bundledAgent()` (mtime-cached version + 12-char SHA-256 of `agent/aptdeck-agent.py`), `isAgentOutdated()`. |
 | **`server/auth.js`** | `scrypt` password hashing with safe format check & `timingSafeEqual`, session CRUD (7-day expiry), safe cookie parsing (`safeDecode` prevents `URIError`), `HttpOnly; SameSite=Strict` (+ `Secure` on HTTPS), IP brute-force limiter (10 fails / 15 min, auto-prunes >1000 entries), constant-time login (runs scrypt even when user doesn't exist). |
 | **`server/api.js`** | Full REST API dispatcher, JSON-only CSRF check on all non-GET routes, 64KB body limit, safe `decodeURIComponent`, strict policy/tag validation, host CRUD, jobs, `schedule-reboot`, RPC relay (`POST /api/hosts/:id/rpc`), bulk fleet actions (`POST /api/bulk`), approvals, events, single-use enrollment tokens (`POST /api/enroll-tokens` returning `command`, `deb_url`, `deb_command`), agent enroll (`POST /api/agent/enroll`). |
 | **`server/agents.js`** | Active agent WS map, 1-hour 10s-resolution metrics ring buffer (360 pts in memory), `rpcAgent()` promise-based RPC relay with 25s timeout, `timingSafeEqual` Bearer `<hostId>:<secret>` auth, `onHello` (triggers `maybeAutoUpdateAgent` after 1.5s), `onMetrics` + disk alerts (with 5% hysteresis), `onInventory` (new updates + new failed systemd units alerts), `onDisconnect` (grace timers: 2m offline / 10m reboot, suppressed on `powering_off`), 30s WS ping/pong keepalive. |
 | **`server/actions.js`** | Domain logic: `JOB_KINDS` (`upgrade`, `autoremove`, `reboot`, `shutdown`, `exec`, `agent_update`), `startJob()` with package-name validation & `sendToAgent` check, streaming output (`MAX_OUTPUT` 512KB), `finishJob()` & `applyRebootPolicy()` (`auto`, `window`, `ask`, `never`), `scheduleOneTimeReboot()` / `cancelScheduledReboot()`, `failRunningJobs()`, `failOrphanedJobs()`, `clearCompletedJobs()`, approvals CRUD (`decideApproval` supports `reboot` & `shutdown`), `refreshHost()`, `maybeAutoUpdateAgent()` (5-min per-SHA cooldown, respects `AUTO_UPDATE_AGENTS=0` and `policy.auto_update_agent`). |
 | **`server/cron.js`** | Zero-dependency 5-field POSIX cron parser/matcher (`*`, ranges, steps, lists, `jan`-`dec`, `sun`-`sat`, Sunday `7`→`0`, Vixie DOM/DOW OR semantics, `@yearly`/`@monthly`/`@weekly`/`@daily`/`@midnight`/`@hourly` macros), `recentCronSlot()`, `hhmmToMinutes()`, `inTimeWindow()` (handles overnight spans like `23:00–05:00`). |
-| **`server/deb.js`** | Pure Node.js zero-dependency Debian `.deb` builder (`!<arch>\n` ar archive + gzipped `ustar` `control.tar.gz` + `data.tar.gz`, `Architecture: all`, `Depends: python3`). Cached by agent version + SHA-256. Contains `/opt/update-center/uc-agent.py` (700), `/usr/local/bin/uc-agent` (755), `/etc/systemd/system/uc-agent.service` (644), and `postinst`/`prerm`/`postrm` scripts. |
+| **`server/deb.js`** | Pure Node.js zero-dependency Debian `.deb` builder (`!<arch>\n` ar archive + gzipped `ustar` `control.tar.gz` + `data.tar.gz`, `Architecture: all`, `Depends: python3`). Cached by agent version + SHA-256. Contains `/opt/aptdeck-agent/aptdeck-agent.py` (700), `/usr/local/bin/aptdeck-agent` (755), `/etc/systemd/system/aptdeck-agent.service` (644), and `postinst`/`prerm`/`postrm` scripts. |
 | **`server/scheduler.js`** | 30s interval calling `tick(d)` (exported for unit testing). Order per host: (1) one-time `scheduled_reboot_at`, (2) queued `pending_window_reboot` inside maintenance window, (3) `auto_update` (simple or cron, 60m late window), (4) standalone `scheduled_reboot` (simple or cron, optional `reboot_only_if_needed`), (5) `maybeAutoUpdateAgent()`, (6) periodic update check (`check_hours`). Hourly prune of expired `sessions` and `enroll_tokens`. |
 | **`server/discord.js`** | Discord webhook notifications + full `discord.js` bot (`DISCORD_ALLOWED_USERS` gated, autocomplete). Slash commands: `/hosts`, `/status`, `/check`, `/update`, `/reboot`, `/schedule-reboot`, `/poweroff`, `/update-agent`, `/approvals`. Approve/Deny buttons for `reboot` & `shutdown` (truncated safely to 2000 chars). Clean `stopDiscordBot()`. |
 | **`server/notify.js`** | Single notification fan-out: writes SQLite `events` row, broadcasts over `/ws/ui`, sends to Discord (unless `quiet: true`). |
@@ -69,10 +84,10 @@
 | **`public/index.html`** | App shell, loads `/vendor/xterm.js`, `/vendor/addon-fit.js`, `/vendor/xterm.css`, `/style.css`, `/app.js`. |
 | **`public/app.js`** | Vanilla JS SPA, hash router (`#/`, `#/host/:id`, `#/approvals`, `#/activity`, `#/add`, `#/settings`). Includes `uuid()` (`getRandomValues` fallback for HTTP LAN), `copyText()` (`execCommand` fallback for HTTP LAN), fleet stats bar, tag/search filters, bulk action bar, host tabs (`overview`, `updates`, `services`, `docker`, `processes`, `terminal`, `jobs`, `policy`, `activity`), one-time reboot scheduler box, approvals, activity, add-host (installer + `.deb` command + Download `.deb`), settings. |
 | **`public/style.css`** | Dark/light theme (`prefers-color-scheme`), responsive grid, cards, stats bar, tabs, badges, tags, meters, sparklines, tables, terminal/log styling, toasts. |
-| **`agent/uc-agent.py`** | Python 3.7+ stdlib-only agent (`VERSION = "0.2.2"`). Own RFC 6455 WebSocket client, package managers (`Apt`, `Dnf`/`yum`, `Pacman`, `Zypper`, `Apk`), system info & metrics collector, inventory (updates, holds, reboot-required, failed systemd units, Docker containers), job runners (`upgrade` w/ hooks & excludes & selective pkgs, `autoremove`, `reboot`, `shutdown`, `exec`, `agent_update` w/ `py_compile` & `os.execv`), RPC handlers (services, docker, procs, pkg_hold), PTY terminal, CLI commands (`enroll`, `run`, `update [--force]`, `status`, `version`). |
-| **`agent/install.sh`** | Universal native Linux installer. Installs `python3` if missing; downloads & installs `/agent/update-center-agent.deb` via `dpkg -i` on Debian/Ubuntu/RPi OS (fallback to direct script copy on other distros); writes `/usr/local/bin/uc-agent`; enrolls; sets up `systemd`, `OpenRC`, or `cron` (`@reboot` + 5-min watchdog); supports `--uninstall` (purges `.deb`). |
+| **`agent/aptdeck-agent.py`** | Python 3.7+ stdlib-only agent (`VERSION = "0.2.2"`). Own RFC 6455 WebSocket client, package managers (`Apt`, `Dnf`/`yum`, `Pacman`, `Zypper`, `Apk`), system info & metrics collector, inventory (updates, holds, reboot-required, failed systemd units, Docker containers), job runners (`upgrade` w/ hooks & excludes & selective pkgs, `autoremove`, `reboot`, `shutdown`, `exec`, `agent_update` w/ `py_compile` & `os.execv`), RPC handlers (services, docker, procs, pkg_hold), PTY terminal, CLI commands (`enroll`, `run`, `update [--force]`, `status`, `version`). |
+| **`agent/install.sh`** | Universal native Linux installer. Installs `python3` if missing; downloads & installs `/agent/aptdeck-agent.deb` via `dpkg -i` on Debian/Ubuntu/RPi OS (fallback to direct script copy on other distros); writes `/usr/local/bin/aptdeck-agent`; enrolls; sets up `systemd`, `OpenRC`, or `cron` (`@reboot` + 5-min watchdog); supports `--uninstall` (purges `.deb`). |
 | **`agent/build-deb.sh`** | Shell wrapper calling `scripts/build-deb.js` with `DB_PATH=:memory:`. |
-| **`scripts/build-deb.js`** | Standalone Node script building `dist/update-center-agent_<version>_all.deb`. |
+| **`scripts/build-deb.js`** | Standalone Node script building `dist/aptdeck-agent_<version>_all.deb`. |
 | **`scripts/release-docker.sh`** | Manual multi-arch Hub Docker build & push (`linux/amd64,linux/arm64,linux/arm/v7`) using `docker buildx`. Hub-only. |
 | **`scripts/save-transcript.py`** | Helper for `.claude/settings.json` Stop hook (writes local `.context/transcripts/`, gitignored). |
 | **`test/hub.test.js`** | `node:test` suite: cron/window helpers, direct `scheduler.tick()` tests (window reboot, cron dedup, one-time reboot, auto agent update + cooldown), full end-to-end HTTP + WS + `.deb` archive inspection + auth/CSRF/Origin + RPC + bulk + selective upgrade + hooks + approvals + clear-jobs test. |
@@ -99,7 +114,7 @@ WAL mode + `PRAGMA foreign_keys = ON`.
 ```js
 {
   auto_update: false,             // run upgrades on schedule
-  auto_update_agent: true,        // auto-update agent when hub's uc-agent.py changes
+  auto_update_agent: true,        // auto-update agent when hub's aptdeck-agent.py changes
   schedule_mode: 'simple',        // 'simple' (days + time) | 'cron'
   days: [0, 1, 2, 3, 4, 5, 6],    // 0 = Sunday
   time: '04:00',                  // hub local time (TZ env)
@@ -164,26 +179,26 @@ The agent runs as **root** on every managed server; Hub compromise = root everyw
   - `term_open`, `term_input`, `term_resize`, `term_close` (only the originating WS socket may control a given `sid`).
 
 ### 3.4 Agent Auto-Update & CLI Mechanics
-- `server/db.js` `bundledAgent()` reads `agent/uc-agent.py` (cached by `mtimeMs`) and extracts `VERSION` + 12-char SHA-256 prefix.
-- `agent/uc-agent.py` computes `agent_sha()` on startup and sends `agent_version` + `agent_sha` in `hello`.
+- `server/db.js` `bundledAgent()` reads `agent/aptdeck-agent.py` (cached by `mtimeMs`) and extracts `VERSION` + 12-char SHA-256 prefix.
+- `agent/aptdeck-agent.py` computes `agent_sha()` on startup and sends `agent_version` + `agent_sha` in `hello`.
 - `maybeAutoUpdateAgent(hostId)` runs 1.5s after `onHello` and on every 30s `scheduler.tick`:
   - Skips if `process.env.AUTO_UPDATE_AGENTS === '0'`, `policy.auto_update_agent === false`, host offline, or host has a running non-`exec` job.
   - Compares `agent_sha` (falls back to `agent_version` if older agent didn't report SHA).
   - Enforces 5-minute cooldown per SHA (`last_agent_autoupdate_sha` / `last_agent_autoupdate_at`) to prevent update loops.
   - Dispatches `job` `{ kind: 'agent_update' }`.
-- Agent downloads `/agent/uc-agent.py` → verifies `b"def main():"` & runs `python -m py_compile` on temp file → `os.replace()` atomic swap → clears `__pycache__` → reports `job_done` → closes WS → restarts in-place via `os.execv(sys.executable, [sys.executable] + sys.argv)`.
+- Agent downloads `/agent/aptdeck-agent.py` → verifies `b"def main():"` & runs `python -m py_compile` on temp file → `os.replace()` atomic swap → clears `__pycache__` → reports `job_done` → closes WS → restarts in-place via `os.execv(sys.executable, [sys.executable] + sys.argv)`.
 - Manual trigger paths:
   - **Web UI:** dashboard `⬆ Update agents (N)` button, host `Update agent` / `Re-sync agent`, bulk `Update agent`, Policy checkbox.
   - **Discord:** `/update-agent host:<name|all> [force]`.
-  - **Server CLI (`/usr/local/bin/uc-agent`):** `sudo uc-agent update [--force]`, `uc-agent status`, `uc-agent version`, `uc-agent enroll`, `uc-agent run`.
+  - **Server CLI (`/usr/local/bin/aptdeck-agent`):** `sudo aptdeck-agent update [--force]`, `aptdeck-agent status`, `aptdeck-agent version`, `aptdeck-agent enroll`, `aptdeck-agent run`.
 
 ### 3.5 Hub Docker & `.deb` Delivery
-- **Hub only:** `Dockerfile` builds `thekingziga/update-center-hub` (`node:22-alpine`, multi-arch `linux/amd64`, `linux/arm64`, `linux/arm/v7`).
+- **Hub only:** `Dockerfile` builds `thekingziga/aptdeck` (`node:22-alpine`, multi-arch `linux/amd64`, `linux/arm64`, `linux/arm/v7`).
 - `docker-compose.yml` supports:
   - Default: `docker compose up -d` (or `--build` from local repo).
   - HTTPS: `docker compose --profile https up -d` (requires `DOMAIN`, `PUBLIC_URL=https://...`, `TRUST_PROXY=1`, `HUB_BIND=127.0.0.1:8080`).
   - Auto-update Hub container: `docker compose --profile autoupdate up -d` (Watchtower polls labeled `hub` every 300s).
-- **Native `.deb`:** served dynamically at `GET /agent/update-center-agent.deb` (and `HEAD` works). Offline build: `npm run build:deb` (or `./agent/build-deb.sh`) writes `dist/update-center-agent_<version>_all.deb`.
+- **Native `.deb`:** served dynamically at `GET /agent/aptdeck-agent.deb` (and `HEAD` works). Offline build: `npm run build:deb` (or `./agent/build-deb.sh`) writes `dist/aptdeck-agent_<version>_all.deb`.
 
 ---
 
@@ -198,96 +213,15 @@ The agent runs as **root** on every managed server; Hub compromise = root everyw
 | **Session 5** (2026-12-06) | `84fc95c`, `c399a92` (tag `v0.2.1`) | Implemented SHA-256 + version automatic agent push-updates (`bundledAgent()`, `maybeAutoUpdateAgent()`, `AUTO_UPDATE_AGENTS`, Policy toggle), `/update-agent` Discord command, `/usr/local/bin/uc-agent` CLI (`update`, `status`, `version`), Watchtower `--profile autoupdate` in `docker-compose.yml`, `scripts/release-docker.sh`. Pushed tag `v0.2.1`. User added `DOCKERHUB_USERNAME`/`DOCKERHUB_TOKEN` secrets and re-ran GitHub Actions run `47699181159` — **succeeded** (published `v0.2.1` to Docker Hub). |
 | **Session 6** (2026-12-06) | `1ad96e5` (`v0.2.2`) | User requested **Hub-only Docker** and native `.deb`/app agents. Removed `agent/Dockerfile`, `agent/docker-compose.yml`, `agent/docker-entrypoint.sh`, `docker_command`, and `AGENT_IMAGE`. Built pure-Node `.deb` generator (`server/deb.js`, `scripts/build-deb.js`, `agent/build-deb.sh`) served at `/agent/update-center-agent.deb`. Updated `agent/install.sh` to install `.deb` via `dpkg -i` on Debian/Ubuntu/RPi OS and purge on `--uninstall`. Updated Add Host UI with native installer, direct `.deb` install snippet, and **⬇ Download .deb** button. Updated docs & tests. |
 | **Session 7** (2026-12-20) | *(this commit)* | Created `ALL.md` standalone full-context handoff document and updated `CONTEXT.md`. |
+| **Session 8** (2026-12-23) | tag `v0.3.0` | Renamed to **AptDeck**, team roles, audit log, password recovery, old-agent migration, fixed workflows. See the note at the top. |
 
 ---
 
 ## 5. Open Issues, Next Steps & Environment Gotchas
 
-### 5.1 CRITICAL: GitHub Actions Workflows Need Manual Edit on GitHub
-The local GitHub Personal Access Token does **not** have the `workflow` scope, so pushes modifying `.github/workflows/*.yml` are rejected by GitHub. Both workflow files on `main` are currently outdated:
-1. **`.github/workflows/docker.yml`** still tries to build the deleted `agent/Dockerfile` — must be updated to **Hub-only** before tagging `v0.2.2`.
-2. **`.github/workflows/ci.yml`** uses `python-version: "3.9"`, which fails on Ubuntu 24.04 (`ubuntu-latest`) — must be bumped to `"3.12"` and updated to run `npm test` + `npm run build:deb` + `python -m unittest discover -s test -v`.
-
-**Exact YAML for `.github/workflows/docker.yml`:**
-```yaml
-name: Docker images
-on:
-  push:
-    tags: ["v*"]
-  workflow_dispatch:
-
-jobs:
-  push:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: docker/setup-qemu-action@v3
-      - uses: docker/setup-buildx-action@v3
-      - uses: docker/login-action@v3
-        with:
-          username: ${{ secrets.DOCKERHUB_USERNAME }}
-          password: ${{ secrets.DOCKERHUB_TOKEN }}
-      - id: meta
-        uses: docker/metadata-action@v5
-        with:
-          images: ${{ secrets.DOCKERHUB_USERNAME }}/update-center-hub
-          tags: |
-            type=semver,pattern={{version}}
-            type=semver,pattern={{major}}.{{minor}}
-            type=raw,value=latest
-      - uses: docker/build-push-action@v6
-        with:
-          context: .
-          platforms: linux/amd64,linux/arm64,linux/arm/v7
-          push: true
-          tags: ${{ steps.meta.outputs.tags }}
-          labels: ${{ steps.meta.outputs.labels }}
-          cache-from: type=gha,scope=update-center-hub
-          cache-to: type=gha,mode=max,scope=update-center-hub
-```
-
-**Exact YAML for `.github/workflows/ci.yml`:**
-```yaml
-name: CI
-on:
-  push:
-    branches: [main]
-  pull_request:
-
-jobs:
-  check:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 24
-          cache: npm
-      - run: npm ci
-      - name: JavaScript syntax
-        run: for f in server/*.js public/app.js scripts/*.js test/*.js; do node --check "$f"; done
-      - name: Hub tests & .deb build
-        run: |
-          npm test
-          npm run build:deb
-          dpkg-deb --info dist/update-center-agent_*.deb
-          dpkg-deb --contents dist/update-center-agent_*.deb
-      - uses: actions/setup-python@v5
-        with:
-          python-version: "3.12"
-      - name: Agent compiles & unit tests
-        run: |
-          python -m py_compile agent/uc-agent.py
-          python -m unittest discover -s test -v
-      - name: Shell syntax
-        run: sh -n agent/install.sh agent/build-deb.sh scripts/release-docker.sh
-      - name: Hub Docker image builds
-        run: docker build -t hub-ci .
-```
-
-After updating both files on GitHub:
-1. Run `git pull && git tag v0.2.2 && git push origin v0.2.2` (or click **Run workflow** on `Docker images`) to publish `thekingziga/update-center-hub:0.2.2` & `:latest`.
-2. Optionally delete the old `thekingziga/update-center-agent` repository on Docker Hub.
+### 5.1 Releases
+Pushing over **SSH** (`git@github.com:thekingziga/aptdeck.git`) can change workflow files; the old HTTPS token could not.
+Both workflows are current. A `v*` tag builds and publishes `thekingziga/aptdeck` (amd64, arm64, armv7).
 
 ### 5.2 Local Windows Environment Gotchas
 - **PowerShell script policy:** `npm` (`npm.ps1`) is blocked — always use **`npm.cmd`** (e.g., `npm.cmd ci`, `npm.cmd test`, `npm.cmd run build:deb`, `npm.cmd start`).
@@ -295,7 +229,7 @@ After updating both files on GitHub:
 - **No Docker / WSL / `gh` CLI** installed on this Windows machine.
 - **Line endings:** Always keep **LF** (`\n`, no `\r`). Repo has `.gitattributes` and `core.autocrlf false`.
 - **SQLite temp files in tests on Windows:** Do not `rmSync` an open SQLite temp dir inside a test; use `DB_PATH = ':memory:'` for in-process tests (as `test/hub.test.js` scheduler test does) and close the spawned hub process before removing temp dirs.
-- **Python tests on Windows:** `test/test_agent.py` stubs `fcntl`, `pty`, `pwd`, `termios` when `sys.platform == "win32"` so `agent/uc-agent.py` can be imported and unit-tested locally.
+- **Python tests on Windows:** `test/test_agent.py` stubs `fcntl`, `pty`, `pwd`, `termios` when `sys.platform == "win32"` so `agent/aptdeck-agent.py` can be imported and unit-tested locally.
 
 ### 5.3 Not Yet Live-Tested on Real Hardware
 - `dpkg -i` of the generated `.deb` on a real Debian/Ubuntu/RPi host (structure verified via JS `ar` + `gunzipSync` inspection in `test/hub.test.js`, should be smoke-tested on Debian/RPi OS once deployed).
@@ -307,7 +241,7 @@ After updating both files on GitHub:
 ```powershell
 npm.cmd run build:deb
 Get-ChildItem server\*.js, public\app.js, scripts\*.js, test\*.js | ForEach-Object { node --check $_.FullName }
-python -m py_compile agent/uc-agent.py
+python -m py_compile agent/aptdeck-agent.py
 & "C:\Program Files\Git\bin\sh.exe" -n agent/install.sh agent/build-deb.sh scripts/release-docker.sh
 npm.cmd test
 python -m unittest discover -s test -v
@@ -315,7 +249,7 @@ python -m unittest discover -s test -v
 All checks pass as of `v0.2.2` (`1ad96e5`): 3/3 hub tests, 17/17 Python agent tests, 0 npm vulnerabilities, `.deb` builds cleanly (`15136` bytes).
 
 ### 5.5 Remaining Roadmap Ideas
-- TOTP 2FA login, multiple users with roles.
+- TOTP 2FA login.
 - Long-term metrics history (SQLite persistence beyond 1h in-memory ring buffer) & Prometheus `/metrics` export.
 - Additional notification channels (Telegram, ntfy, e-mail).
 - Discord `/run` command (strictly gated) and/or service/docker slash commands.
@@ -330,9 +264,9 @@ All checks pass as of `v0.2.2` (`1ad96e5`): 3/3 hub tests, 17/17 Python agent te
 ```yaml
 services:
   hub:
-    image: thekingziga/update-center-hub:${UC_VERSION:-latest}
-    build: https://github.com/thekingziga/Update-Center.git#main
-    container_name: update-center
+    image: thekingziga/aptdeck:${APTDECK_VERSION:-latest}
+    build: https://github.com/thekingziga/aptdeck.git#main
+    container_name: aptdeck
     restart: unless-stopped
     labels:
       com.centurylinklabs.watchtower.enable: "true"
@@ -366,7 +300,7 @@ services:
   watchtower:
     image: nickfedor/watchtower:latest
     profiles: [autoupdate]
-    container_name: update-center-updater
+    container_name: aptdeck-updater
     restart: unless-stopped
     command: --label-enable --cleanup --interval 300
     volumes:
@@ -385,20 +319,20 @@ volumes:
   ```
 - **Direct `.deb` install:**
   ```bash
-  curl -fsSL https://YOUR-HUB/agent/update-center-agent.deb -o /tmp/uc-agent.deb
-  sudo apt-get install -y /tmp/uc-agent.deb && rm -f /tmp/uc-agent.deb
-  sudo uc-agent enroll --hub https://YOUR-HUB --token <ONE_TIME_TOKEN>
-  sudo systemctl enable --now uc-agent
+  curl -fsSL https://YOUR-HUB/agent/aptdeck-agent.deb -o /tmp/aptdeck-agent.deb
+  sudo apt-get install -y /tmp/aptdeck-agent.deb && rm -f /tmp/aptdeck-agent.deb
+  sudo aptdeck-agent enroll --hub https://YOUR-HUB --token <ONE_TIME_TOKEN>
+  sudo systemctl enable --now aptdeck-agent
   ```
 - **CLI helpers:**
   ```bash
-  uc-agent status
-  sudo uc-agent update            # add --force to re-sync even if SHA matches
-  uc-agent version
+  aptdeck-agent status
+  sudo aptdeck-agent update            # add --force to re-sync even if SHA matches
+  aptdeck-agent version
   ```
 - **Uninstall:**
   ```bash
-  sudo apt-get purge -y update-center-agent
+  sudo apt-get purge -y aptdeck-agent
   # or on any distro:
   curl -fsSL https://YOUR-HUB/install.sh | sudo sh -s -- --uninstall
   ```

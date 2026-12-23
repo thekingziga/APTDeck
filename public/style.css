@@ -92,3 +92,10 @@ pre.log { background: #010409; color: #e6edf3; padding: 12px; border-radius: 8px
 #toast div { background: var(--panel); border: 1px solid var(--border); border-left: 4px solid var(--accent); padding: 10px 14px; border-radius: 8px; max-width: 420px; box-shadow: 0 6px 20px #0006; }
 #toast div.err { border-left-color: var(--err); }
 @media (max-width: 600px) { .event { grid-template-columns: 1fr; gap: 2px; } .grid2 { grid-template-columns: 1fr; } }
+
+/* Controls a role cannot use. The hub checks every request itself; this only tidies the page. */
+body:not([data-role=admin]) :is(nav a[href="#/add"], #host-grid a[href="#/add"], #rename, #edit-tags, #a-poweroff, #a-remove,
+  #exec-form, #clear-jobs, #bulk-exec, .tabs [data-tab=terminal], .tabs [data-tab=policy]),
+body[data-role=viewer] :is(#toggle-bulk, #check-all, #update-all, #update-agents, #a-check, #a-update, #a-security, #a-sched-reb,
+  #a-reboot, #a-agent-up, #ov-reinstall, #b-reb-now, #b-reb-cancel, #u-sel-btn, #u-clean, #hold-form, #dk-prune,
+  [data-hold], [data-sact], [data-slog], [data-dact], [data-dlog], [data-pkill], [data-approve], [data-deny]) { display: none !important; }

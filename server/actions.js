@@ -241,7 +241,7 @@ export function refreshHost(hostId) {
   setHostJson(hostId, 'state', { ...host.state, refresh_requested_at: now() });
 }
 
-/** Triggers an automatic agent self-update if enabled and the connected agent lags behind bundled uc-agent.py. */
+/** Triggers an automatic agent self-update if enabled and the connected agent lags behind bundled aptdeck-agent.py. */
 export function maybeAutoUpdateAgent(hostId) {
   if (process.env.AUTO_UPDATE_AGENTS === '0') return false;
   const host = getHost(hostId);

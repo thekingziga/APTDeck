@@ -7,13 +7,16 @@ import {
   startJob, refreshHost, decideApproval, pendingApprovals, clearCompletedJobs,
   scheduleOneTimeReboot, cancelScheduledReboot, JOB_KINDS,
 } from './actions.js';
-import { broadcast } from './ui.js';
+import { broadcast, disconnectUser } from './ui.js';
 import { isValidCron } from './cron.js';
 
 export class HttpError extends Error {
   constructor(status, message) { super(message); this.status = status; }
 }
 const bad = (msg) => { throw new HttpError(400, msg); };
+const need = (user, role) => { if (!auth.hasRole(user, role)) throw new HttpError(403, `your role (${user.role}) does not allow this`); };
+/** Adds a line to the activity log, which is also the audit log. */
+const audit = (message, hostId = null, level = 'info') => broadcast({ type: 'event', event: logEvent(hostId, level, message) });
 
 export function baseUrl(req) {
   if (process.env.PUBLIC_URL) return process.env.PUBLIC_URL.replace(/\/$/, '');
@@ -73,10 +76,11 @@ function validateTags(tags) {
 }
 
 const routes = [];
-const route = (method, path, handler, { public: isPublic = false } = {}) => {
+// Reading needs any account. Everything else is for admins unless the route names a lower role.
+const route = (method, path, handler, { public: isPublic = false, role = method === 'GET' ? 'viewer' : 'admin' } = {}) => {
   const keys = [];
   const re = new RegExp('^' + path.replace(/:(\w+)/g, (_, k) => { keys.push(k); return '([^/]+)'; }) + '$');
-  routes.push({ method, re, keys, handler, isPublic });
+  routes.push({ method, re, keys, handler, isPublic, role });
 };
 
 const hostOr404 = (id) => getHost(id) || (() => { throw new HttpError(404, 'host not found'); })();
@@ -87,11 +91,19 @@ route('GET', '/api/state', ({ user }) => {
   return { setup_needed: !auth.hasUsers(), user, agent_version: b.version, agent_sha: b.sha };
 }, { public: true });
 
+function validateAccount({ username, password }) {
+  if (typeof username !== 'string' || !/^[\w.-]{3,32}$/.test(username)) bad('username: 3-32 letters/digits');
+  validatePassword(password);
+}
+function validatePassword(password) {
+  if (typeof password !== 'string' || password.length < 10) bad('password: at least 10 characters');
+  if (password.length > 200) bad('password: at most 200 characters');
+}
+
 route('POST', '/api/setup', ({ body, req, res }) => {
   if (auth.hasUsers()) throw new HttpError(403, 'already set up');
-  if (typeof body.username !== 'string' || !/^[\w.-]{3,32}$/.test(body.username)) bad('username: 3-32 letters/digits');
-  if (typeof body.password !== 'string' || body.password.length < 10) bad('password: at least 10 characters');
-  auth.createUser(body.username, body.password);
+  validateAccount(body);
+  auth.createUser(body.username, body.password, 'admin');
   return loginResponse(req, res, auth.login(body.username, body.password));
 }, { public: true });
 
@@ -106,21 +118,69 @@ route('POST', '/api/login', ({ body, req, res }) => {
 
 function loginResponse(req, res, u) {
   res.setHeader('Set-Cookie', auth.sessionCookie(auth.createSession(u.id), baseUrl(req).startsWith('https')));
-  return { user: { id: u.id, username: u.username } };
+  audit(`🔑 ${u.username} signed in.`);
+  return { user: { id: u.id, username: u.username, role: u.role } };
 }
 
 route('POST', '/api/logout', ({ req, res }) => {
   auth.destroySession(auth.parseCookies(req.headers.cookie)[auth.COOKIE]);
   res.setHeader('Set-Cookie', auth.sessionCookie('', baseUrl(req).startsWith('https')));
   return { ok: true };
-});
+}, { role: 'viewer' });
 
 route('POST', '/api/password', ({ body, user }) => {
   const row = db.prepare('SELECT pass_hash FROM users WHERE id = ?').get(user.id);
   if (typeof body.old !== 'string' || !auth.verifyPassword(body.old, row.pass_hash)) throw new HttpError(403, 'current password is wrong');
-  if (typeof body.new !== 'string' || body.new.length < 10) bad('password: at least 10 characters');
+  validatePassword(body.new);
   db.prepare('UPDATE users SET pass_hash = ? WHERE id = ?').run(auth.hashPassword(body.new), user.id);
   db.prepare('DELETE FROM sessions WHERE user_id = ?').run(user.id);
+  disconnectUser(user.id);
+  audit(`🔑 ${user.username} changed their password.`);
+  return { ok: true };
+}, { role: 'viewer' });
+
+// --- team --------------------------------------------------------------------
+route('GET', '/api/users', () => db.prepare('SELECT id, username, role, created_at FROM users ORDER BY id').all(), { role: 'admin' });
+
+route('POST', '/api/users', ({ body, user }) => {
+  validateAccount(body);
+  if (!auth.ROLES.includes(body.role)) bad('unknown role');
+  if (db.prepare('SELECT 1 FROM users WHERE lower(username) = lower(?)').get(body.username)) throw new HttpError(409, 'this username is taken');
+  auth.createUser(body.username, body.password, body.role);
+  audit(`👤 ${user.username} added ${body.username} as ${body.role}.`);
+  return { ok: true };
+});
+
+// You cannot change yourself here, so there is always at least one admin.
+const otherUser = (id, me) => {
+  const target = db.prepare('SELECT id, username, role FROM users WHERE id = ?').get(Number(id));
+  if (!target) throw new HttpError(404, 'account not found');
+  if (target.id === me.id) throw new HttpError(409, 'you cannot change your own account here');
+  return target;
+};
+
+route('PATCH', '/api/users/:id', ({ params, body, user }) => {
+  const target = otherUser(params.id, user);
+  if (body.role !== undefined && !auth.ROLES.includes(body.role)) bad('unknown role');
+  if (body.password !== undefined) validatePassword(body.password);
+  if (body.role !== undefined) {
+    db.prepare('UPDATE users SET role = ? WHERE id = ?').run(body.role, target.id);
+    audit(`👤 ${user.username} made ${target.username} ${body.role}.`);
+  }
+  if (body.password !== undefined) {
+    db.prepare('UPDATE users SET pass_hash = ? WHERE id = ?').run(auth.hashPassword(body.password), target.id);
+    db.prepare('DELETE FROM sessions WHERE user_id = ?').run(target.id);
+    audit(`🔑 ${user.username} set a new password for ${target.username}.`);
+  }
+  disconnectUser(target.id);
+  return { ok: true };
+});
+
+route('DELETE', '/api/users/:id', ({ params, user }) => {
+  const target = otherUser(params.id, user);
+  db.prepare('DELETE FROM users WHERE id = ?').run(target.id);
+  disconnectUser(target.id);
+  audit(`👤 ${user.username} removed ${target.username}.`);
   return { ok: true };
 });
 
@@ -134,7 +194,7 @@ route('GET', '/api/hosts/:id', ({ params }) => ({
   approvals: pendingApprovals(params.id),
 }));
 
-route('PATCH', '/api/hosts/:id', ({ params, body }) => {
+route('PATCH', '/api/hosts/:id', ({ params, body, user }) => {
   const host = hostOr404(params.id);
   if (body.name !== undefined) {
     if (typeof body.name !== 'string' || !/^[\w.-]{1,63}$/.test(body.name)) bad('name: letters, digits, . _ -');
@@ -145,15 +205,18 @@ route('PATCH', '/api/hosts/:id', ({ params, body }) => {
   if (body.tags !== undefined) setHostJson(host.id, 'tags', validateTags(body.tags));
   if (body.policy !== undefined) setHostJson(host.id, 'policy', validatePolicy(body.policy, host.policy));
   const updated = publicHost(getHost(host.id));
+  const changed = ['name', 'tags', 'policy'].filter((k) => body[k] !== undefined).join(', ');
+  if (changed) audit(`🛠️ **${updated.name}**: ${changed} changed by web:${user.username}.`, host.id);
   broadcast({ type: 'host_update', host: updated });
   return updated;
 });
 
-route('DELETE', '/api/hosts/:id', ({ params }) => {
-  hostOr404(params.id);
+route('DELETE', '/api/hosts/:id', ({ params, user }) => {
+  const { name } = hostOr404(params.id);
   db.prepare('DELETE FROM hosts WHERE id = ?').run(params.id);
   disconnectAgent(params.id);
   broadcast({ type: 'host_removed', id: params.id });
+  audit(`🗑️ **${name}** removed by web:${user.username}.`, null, 'warn');
   return { ok: true };
 });
 
@@ -161,14 +224,20 @@ route('POST', '/api/hosts/:id/refresh', ({ params }) => {
   hostOr404(params.id);
   try { refreshHost(params.id); } catch (e) { throw new HttpError(409, e.message); }
   return { ok: true };
-});
+}, { role: 'operator' });
+
+/** Commands and hooks run as root, and a powered-off server may need someone on site. */
+function checkJobRole(user, kind, params) {
+  if (['exec', 'shutdown'].includes(kind) || params?.pre_cmd !== undefined || params?.post_cmd !== undefined) need(user, 'admin');
+}
 
 route('POST', '/api/hosts/:id/jobs', ({ params, body, user }) => {
   hostOr404(params.id);
   if (!JOB_KINDS.includes(body.kind)) bad('unknown job kind');
+  checkJobRole(user, body.kind, body.params);
   try { return startJob(params.id, body.kind, body.params || {}, `web:${user.username}`); }
   catch (e) { throw new HttpError(409, e.message); }
-});
+}, { role: 'operator' });
 
 route('DELETE', '/api/hosts/:id/jobs', ({ params }) => {
   hostOr404(params.id);
@@ -180,23 +249,24 @@ route('POST', '/api/hosts/:id/schedule-reboot', ({ params, body, user }) => {
   hostOr404(params.id);
   try { return scheduleOneTimeReboot(params.id, Number(body.at), `web:${user.username}`); }
   catch (e) { throw new HttpError(400, e.message); }
-});
+}, { role: 'operator' });
 
 route('DELETE', '/api/hosts/:id/schedule-reboot', ({ params, user }) => {
   hostOr404(params.id);
   return cancelScheduledReboot(params.id, `web:${user.username}`);
-});
+}, { role: 'operator' });
 
-const ALLOWED_RPC = new Set([
-  'services_list', 'service_action', 'service_logs',
-  'docker_list', 'docker_action', 'docker_logs',
-  'procs_list', 'proc_kill', 'pkg_hold',
-]);
+const RPC_ROLES = new Map(Object.entries({
+  services_list: 'viewer', service_action: 'operator', service_logs: 'operator',
+  docker_list: 'viewer', docker_action: 'operator', docker_logs: 'operator',
+  procs_list: 'viewer', proc_kill: 'operator', pkg_hold: 'operator',
+}));
 
 route('POST', '/api/hosts/:id/rpc', async ({ params, body, user }) => {
   const host = hostOr404(params.id);
   const action = String(body.action || '');
-  if (!ALLOWED_RPC.has(action)) bad('unknown rpc action');
+  if (!RPC_ROLES.has(action)) bad('unknown rpc action');
+  need(user, RPC_ROLES.get(action));
   const p = body.params && typeof body.params === 'object' && !Array.isArray(body.params) ? body.params : {};
   try {
     const res = await rpcAgent(host.id, action, p);
@@ -214,7 +284,7 @@ route('POST', '/api/hosts/:id/rpc', async ({ params, body, user }) => {
   } catch (e) {
     throw new HttpError(409, e.message);
   }
-});
+}, { role: 'viewer' });
 
 // --- fleet bulk actions ------------------------------------------------------
 const BULK_ACTIONS = new Set(['refresh', 'upgrade', 'security_upgrade', 'autoremove', 'exec', 'reboot', 'agent_update']);
@@ -222,6 +292,7 @@ const BULK_ACTIONS = new Set(['refresh', 'upgrade', 'security_upgrade', 'autorem
 route('POST', '/api/bulk', ({ body, user }) => {
   if (!Array.isArray(body.host_ids) || !body.host_ids.length) bad('host_ids required');
   if (!BULK_ACTIONS.has(body.action)) bad('unknown bulk action');
+  checkJobRole(user, body.action, body.params);
   const by = `web:${user.username}`;
   const results = [];
   for (const id of [...new Set(body.host_ids.map(String))]) {
@@ -242,7 +313,7 @@ route('POST', '/api/bulk', ({ body, user }) => {
     }
   }
   return { results };
-});
+}, { role: 'operator' });
 
 // --- jobs, approvals, events -------------------------------------------------
 route('GET', '/api/jobs/:id', ({ params }) =>
@@ -257,7 +328,7 @@ route('GET', '/api/approvals', () => ({
 route('POST', '/api/approvals/:id', ({ params, body, user }) => {
   try { return decideApproval(Number(params.id), body.approve === true, `web:${user.username}`); }
   catch (e) { throw new HttpError(409, e.message); }
-});
+}, { role: 'operator' });
 
 route('GET', '/api/events', ({ url }) => {
   const host = url.searchParams.get('host');
@@ -266,17 +337,18 @@ route('GET', '/api/events', ({ url }) => {
 });
 
 // --- enrollment --------------------------------------------------------------
-route('POST', '/api/enroll-tokens', ({ req, body }) => {
+route('POST', '/api/enroll-tokens', ({ req, body, user }) => {
+  audit(`➕ ${user.username} created an install command${body.label ? ` for ${String(body.label).slice(0, 64)}` : ''}.`);
   const token = auth.randomToken(24);
   db.prepare('INSERT INTO enroll_tokens (token_hash, label, expires_at) VALUES (?, ?, ?)')
     .run(auth.sha256(token), String(body.label || '').slice(0, 64), now() + 24 * 3600e3);
   const base = baseUrl(req);
-  const debUrl = `${base}/agent/update-center-agent.deb`;
+  const debUrl = `${base}/agent/aptdeck-agent.deb`;
   return {
     token, expires_in_h: 24,
     deb_url: debUrl,
     command: `curl -fsSL ${base}/install.sh | sudo sh -s -- --hub ${base} --token ${token}`,
-    deb_command: `curl -fsSL ${debUrl} -o /tmp/uc-agent.deb && sudo apt-get install -y /tmp/uc-agent.deb && rm -f /tmp/uc-agent.deb && sudo uc-agent enroll --hub ${base} --token ${token} && sudo systemctl enable --now uc-agent`,
+    deb_command: `curl -fsSL ${debUrl} -o /tmp/aptdeck-agent.deb && sudo apt-get install -y /tmp/aptdeck-agent.deb && rm -f /tmp/aptdeck-agent.deb && sudo aptdeck-agent enroll --hub ${base} --token ${token} && sudo systemctl enable --now aptdeck-agent`,
   };
 });
 
@@ -301,7 +373,10 @@ export async function handleApi(req, res, url) {
   for (const r of routes) {
     const m = r.method === req.method && r.re.exec(url.pathname);
     if (!m) continue;
-    if (!r.isPublic && !user) throw new HttpError(401, 'login required');
+    if (!r.isPublic) {
+      if (!user) throw new HttpError(401, 'login required');
+      need(user, r.role);
+    }
     let body = {};
     if (req.method !== 'GET') {
       // JSON-only bodies + SameSite=Strict cookie = CSRF protection.

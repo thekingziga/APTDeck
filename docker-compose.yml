@@ -1,13 +1,13 @@
-# Update Center hub.  Quick start:  cp .env.example .env && docker compose up -d
+# AptDeck hub.  Quick start:  cp .env.example .env && docker compose up -d
 # Build from local source:          docker compose up -d --build
 # With automatic HTTPS (Caddy):     set DOMAIN in .env, then  docker compose --profile https up -d
 # Auto-pull new hub releases:       docker compose --profile autoupdate up -d
 # Full guide: docs/hub.md
 services:
   hub:
-    image: thekingziga/update-center-hub:${UC_VERSION:-latest}
+    image: thekingziga/aptdeck:${APTDECK_VERSION:-latest}
     build: .
-    container_name: update-center
+    container_name: aptdeck
     restart: unless-stopped
     labels:
       com.centurylinklabs.watchtower.enable: "true"
@@ -40,7 +40,7 @@ services:
   watchtower:
     image: ${WATCHTOWER_IMAGE:-nickfedor/watchtower:latest}
     profiles: [autoupdate]
-    container_name: update-center-updater
+    container_name: aptdeck-updater
     restart: unless-stopped
     command: --label-enable --cleanup --interval ${WATCHTOWER_POLL:-300}
     volumes:

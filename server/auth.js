@@ -2,7 +2,7 @@ import { scryptSync, randomBytes, timingSafeEqual, createHash } from 'node:crypt
 import { db, now } from './db.js';
 
 const SESSION_MS = 7 * 24 * 3600 * 1000;
-export const COOKIE = 'uc_session';
+export const COOKIE = 'aptdeck_session';
 
 export const sha256 = (s) => createHash('sha256').update(s).digest('hex');
 export const randomToken = (bytes = 32) => randomBytes(bytes).toString('base64url');
@@ -22,11 +22,16 @@ export function verifyPassword(pw, stored) {
   return actual.length === expected.length && timingSafeEqual(actual, expected);
 }
 
+// Lowest to highest. Terminal, commands and policies (which hold shell hooks) mean
+// root on the servers, so they are for admins only.
+export const ROLES = ['viewer', 'operator', 'admin'];
+export const hasRole = (user, role) => ROLES.indexOf(user?.role) >= ROLES.indexOf(role);
+
 export const hasUsers = () => db.prepare('SELECT COUNT(*) n FROM users').get().n > 0;
 
-export function createUser(username, password) {
-  db.prepare('INSERT INTO users (username, pass_hash, created_at) VALUES (?, ?, ?)')
-    .run(username, hashPassword(password), now());
+export function createUser(username, password, role) {
+  db.prepare('INSERT INTO users (username, pass_hash, role, created_at) VALUES (?, ?, ?, ?)')
+    .run(username, hashPassword(password), role, now());
 }
 
 export function createSession(userId) {
@@ -49,13 +54,13 @@ export function parseCookies(header = '') {
     .map(([k, ...v]) => [k, safeDecode(v.join('='))]));
 }
 
-/** Returns {id, username} for a valid session cookie, else null. */
+/** Returns {id, username, role} for a valid session cookie, else null. */
 export function userFromRequest(req) {
   const token = parseCookies(req.headers.cookie)[COOKIE];
   if (!token) return null;
-  const row = db.prepare(`SELECT u.id, u.username FROM sessions s JOIN users u ON u.id = s.user_id
+  const row = db.prepare(`SELECT u.id, u.username, u.role FROM sessions s JOIN users u ON u.id = s.user_id
     WHERE s.token_hash = ? AND s.expires_at > ?`).get(sha256(token), now());
-  return row ? { id: row.id, username: row.username } : null;
+  return row ? { id: row.id, username: row.username, role: row.role } : null;
 }
 
 export function sessionCookie(token, secure) {

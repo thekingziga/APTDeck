@@ -1,13 +1,13 @@
-# Update Center hub
+# AptDeck hub
 FROM node:22-alpine AS deps
 WORKDIR /app
 COPY package.json package-lock.json ./
 RUN npm ci --omit=dev && npm cache clean --force
 
 FROM node:22-alpine
-LABEL org.opencontainers.image.title="Update Center hub" \
+LABEL org.opencontainers.image.title="AptDeck hub" \
       org.opencontainers.image.description="Self-hosted Linux fleet manager: web terminal, updates, reboots, Discord bot" \
-      org.opencontainers.image.source="https://github.com/thekingziga/update-center" \
+      org.opencontainers.image.source="https://github.com/thekingziga/aptdeck" \
       org.opencontainers.image.licenses="MIT"
 ENV NODE_ENV=production PORT=8080 HOST=0.0.0.0 DB_PATH=/data/hub.db
 WORKDIR /app

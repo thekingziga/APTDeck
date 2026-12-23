@@ -11,15 +11,15 @@ import types
 import unittest
 from unittest import mock
 
-# Allow importing agent/uc-agent.py on non-Linux dev machines (e.g. Windows) for unit testing.
+# Allow importing agent/aptdeck-agent.py on non-Linux dev machines (e.g. Windows) for unit testing.
 if sys.platform == "win32":
     for _mod in ("fcntl", "pty", "pwd", "termios"):
         if _mod not in sys.modules:
             sys.modules[_mod] = types.ModuleType(_mod)
 
-AGENT_PATH = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "agent", "uc-agent.py"))
-_loader = importlib.machinery.SourceFileLoader("uc_agent", AGENT_PATH)
-_spec = importlib.util.spec_from_loader("uc_agent", _loader)
+AGENT_PATH = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "agent", "aptdeck-agent.py"))
+_loader = importlib.machinery.SourceFileLoader("aptdeck_agent", AGENT_PATH)
+_spec = importlib.util.spec_from_loader("aptdeck_agent", _loader)
 agent = importlib.util.module_from_spec(_spec)
 _loader.exec_module(agent)
 
@@ -202,7 +202,7 @@ class TestJobsAndRpc(unittest.TestCase):
         self.assertEqual(len(sha), 12)
         import tempfile
         with tempfile.TemporaryDirectory() as td:
-            fake_target = os.path.join(td, "uc-agent.py")
+            fake_target = os.path.join(td, "aptdeck-agent.py")
             with open(fake_target, "wb") as f:
                 f.write(b'VERSION = "0.2.0"\ndef main():\n    pass\n')
             new_payload = b'VERSION = "0.2.1"\ndef main():\n    return 1\n'

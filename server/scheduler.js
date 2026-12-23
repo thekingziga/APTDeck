@@ -97,7 +97,7 @@ export function tick(d = new Date()) {
       }
     }
 
-    // 5. Auto-update agent if hub's bundled uc-agent.py changed on disk
+    // 5. Auto-update agent if hub's bundled aptdeck-agent.py changed on disk
     if (isOnline(host.id) && maybeAutoUpdateAgent(host.id)) continue;
 
     // 6. Periodic update-list check

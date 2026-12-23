@@ -34,13 +34,15 @@ CREATE TABLE IF NOT EXISTS events (
 CREATE INDEX IF NOT EXISTS jobs_host ON jobs(host_id, id);
 CREATE INDEX IF NOT EXISTS events_time ON events(id);
 `);
+// Accounts from before roles existed had full control, so they stay admins.
+try { db.exec(`ALTER TABLE users ADD COLUMN role TEXT NOT NULL DEFAULT 'admin'`); } catch { /* already added */ }
 try { db.exec(`ALTER TABLE hosts ADD COLUMN tags TEXT NOT NULL DEFAULT '[]'`); } catch { /* already added */ }
 
 export const now = () => Date.now();
 
 export const DEFAULT_POLICY = {
   auto_update: false,            // run upgrades on schedule
-  auto_update_agent: true,       // automatically self-update agent when hub's uc-agent.py changes
+  auto_update_agent: true,       // automatically self-update agent when hub's aptdeck-agent.py changes
   schedule_mode: 'simple',       // 'simple' (days + time) | 'cron'
   days: [0, 1, 2, 3, 4, 5, 6],   // 0 = Sunday
   time: '04:00',                 // hub local time
@@ -108,15 +110,15 @@ export function closeDb() {
   try { db.close(); } catch { /* already closed */ }
 }
 
-const AGENT_FILE = resolve(import.meta.dirname, '..', 'agent', 'uc-agent.py');
-let cachedBundle = { mtimeMs: -1, version: '0.2.1', sha: '' };
+const AGENT_FILE = resolve(import.meta.dirname, '..', 'agent', 'aptdeck-agent.py');
+let cachedBundle = { mtimeMs: -1, version: '0.3.0', sha: '' };
 
 export function bundledAgent() {
   try {
     const st = statSync(AGENT_FILE);
     if (st.mtimeMs !== cachedBundle.mtimeMs) {
       const buf = readFileSync(AGENT_FILE);
-      const version = /^VERSION\s*=\s*"([^"]+)"/m.exec(buf.toString('utf8'))?.[1] || '0.2.1';
+      const version = /^VERSION\s*=\s*"([^"]+)"/m.exec(buf.toString('utf8'))?.[1] || '0.3.0';
       const sha = createHash('sha256').update(buf).digest('hex').slice(0, 12);
       cachedBundle = { mtimeMs: st.mtimeMs, version, sha };
     }

@@ -11,4 +11,4 @@ labels: bug
 - Hub: Docker / Node, version:
 - Agent: install script / Docker, distro + version (`cat /etc/os-release`):
 
-**Logs** (`docker compose logs hub`, `journalctl -u uc-agent -n 100`) — remove tokens and secrets!
+**Logs** (`docker compose logs hub`, `journalctl -u aptdeck-agent -n 100`) — remove tokens and secrets!

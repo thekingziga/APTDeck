@@ -2,13 +2,13 @@
 
 <img src="public/favicon.svg" width="72" alt="">
 
-# Update Center
+# AptDeck
 
 **Self-hosted control panel for all your Linux servers.**
 Web terminal · updates · reboots · auto-update policies · alerts · Discord bot that asks before rebooting.
 
-[![CI](https://github.com/thekingziga/update-center/actions/workflows/ci.yml/badge.svg)](https://github.com/thekingziga/update-center/actions/workflows/ci.yml)
-[![Docker Hub](https://img.shields.io/docker/v/thekingziga/update-center-hub?label=docker&sort=semver)](https://hub.docker.com/r/thekingziga/update-center-hub)
+[![CI](https://github.com/thekingziga/aptdeck/actions/workflows/ci.yml/badge.svg)](https://github.com/thekingziga/aptdeck/actions/workflows/ci.yml)
+[![Docker Hub](https://img.shields.io/docker/v/thekingziga/aptdeck?label=docker&sort=semver)](https://hub.docker.com/r/thekingziga/aptdeck)
 ![Platforms](https://img.shields.io/badge/platforms-amd64%20%7C%20arm64%20%7C%20armv7-blue)
 [![License: MIT](https://img.shields.io/badge/license-MIT-green)](LICENSE)
 
@@ -18,7 +18,7 @@ Web terminal · updates · reboots · auto-update policies · alerts · Discord 
 
 ---
 
-You have a few VPSes, a Raspberry Pi and a home server. Update Center lets you manage all of them from one
+You have a few VPSes, a Raspberry Pi and a home server. AptDeck lets you manage all of them from one
 web page — and from Discord:
 
 - 🖥️ **Dashboard & fleet actions** — every server at a glance: online status, tags, CPU / RAM / disk, temperature, pending updates, reboot needed, plus multi-host bulk updates & shell commands.
@@ -28,6 +28,7 @@ web page — and from Discord:
 - ⏰ **Rich policies per host** — visual day/time picker or custom 5-field cron, security-only, autoremove, excluded packages, pre/post-update hooks, and reboot behavior (**ask me first**, **maintenance window**, **auto**, or **never**).
 - ✅ **Approvals** — "ask me first" sends you a Discord message with **Approve / Deny** buttons (and a banner in the web UI).
 - ⚙️ **Linux & Docker controls** — manage systemd/OpenRC services (start/stop/restart/enable + `journalctl` logs), Docker containers (start/stop/restart/pull/remove/prune + logs), processes (sort by CPU/RAM + kill), and automatic or one-click agent self-updates.
+- 👥 **Team accounts** — viewer, operator and admin roles, with an activity log of who did what.
 - 🔔 **Alerts** — host offline / back online, disk almost full, new updates, failed upgrades, failed systemd units.
 - 🤖 **Discord bot** — `/hosts`, `/status`, `/check`, `/update`, `/reboot`, `/schedule-reboot`, `/poweroff`, `/update-agent`, `/approvals`.
 - 🐧 **Any distro & init** — apt (Debian, Ubuntu, Raspberry Pi OS), dnf/yum, pacman, zypper, apk; systemd, OpenRC, or cron.
@@ -48,14 +49,14 @@ web page — and from Discord:
      │ VPS #1   │               │ VPS #2   │                │ RPi 4    │
      └──────────┘               └──────────┘                └──────────┘
 ```
-- **Hub** — one instance in Docker (`thekingziga/update-center-hub`); website, API, schedules, Discord, and dynamic `.deb` package server.
+- **Hub** — one instance in Docker (`thekingziga/aptdeck`); website, API, schedules, Discord, and dynamic `.deb` package server.
 - **Agent** — lightweight native Linux daemon (`.deb` package on Debian/Ubuntu/Raspberry Pi OS, or native systemd/OpenRC service on other distros) — **no Docker needed on your servers**.
 
 ## Quick start
 
 **1. Start the hub** (any always-on machine with Docker):
 ```bash
-git clone https://github.com/thekingziga/update-center.git && cd update-center
+git clone https://github.com/thekingziga/aptdeck.git && cd aptdeck
 cp .env.example .env          # set PUBLIC_URL and TZ
 docker compose up -d --build  # add --profile https (Caddy) and/or --profile autoupdate (Watchtower)
 ```
@@ -67,10 +68,10 @@ curl -fsSL https://hub.example.com/install.sh | sudo sh -s -- --hub https://hub.
 ```
 …or install the `.deb` package directly on Debian / Ubuntu / Raspberry Pi OS:
 ```bash
-curl -fsSL https://hub.example.com/agent/update-center-agent.deb -o /tmp/uc-agent.deb
-sudo apt-get install -y /tmp/uc-agent.deb && rm -f /tmp/uc-agent.deb
-sudo uc-agent enroll --hub https://hub.example.com --token <one-time-token>
-sudo systemctl enable --now uc-agent
+curl -fsSL https://hub.example.com/agent/aptdeck-agent.deb -o /tmp/aptdeck-agent.deb
+sudo apt-get install -y /tmp/aptdeck-agent.deb && rm -f /tmp/aptdeck-agent.deb
+sudo aptdeck-agent enroll --hub https://hub.example.com --token <one-time-token>
+sudo systemctl enable --now aptdeck-agent
 ```
 
 **3. Optional:** connect Discord, set auto-update policies — done.
@@ -82,7 +83,7 @@ sudo systemctl enable --now uc-agent
 | 📘 [Installing the hub](docs/hub.md) | Docker Compose, automatic HTTPS with Caddy, `docker run`, Node.js + systemd, backup, updating |
 | 🐧 [Installing the agent](docs/agent.md) | Native `.deb` package & universal installer, supported distros, auto-updates, uninstalling |
 | 🤖 [Discord setup](docs/discord.md) | Webhook in 1 minute, or the full bot with commands and approval buttons |
-| 🧭 [Using Update Center](docs/usage.md) | Dashboard, terminal, jobs, policies, approvals |
+| 🧭 [Using AptDeck](docs/usage.md) | Dashboard, terminal, jobs, policies, approvals |
 | 🔒 [Security](docs/security.md) | How it's protected and a hardening checklist |
 | 🛠️ [Development](docs/development.md) | Project layout, local testing, building multi-arch images, releases |
 
@@ -101,7 +102,8 @@ Put the hub behind HTTPS (`--profile https`) or a VPN like Tailscale, use a stro
 commands to your own user ID. Details: [docs/security.md](docs/security.md).
 
 ## Roadmap
-- [ ] TOTP two-factor login, multiple users with roles
+- [x] Team accounts with roles (viewer, operator, admin) and an audit log
+- [ ] TOTP two-factor login
 - [x] Reboot maintenance windows & recurring/one-time scheduled reboots
 - [x] Agent self-update from the hub, host groups/tags, fleet bulk actions
 - [x] Service manager UI (systemd/OpenRC), unit log viewer, Docker & process controls

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Update Center agent.
+"""AptDeck agent.
 
 Connects outbound to the hub over WebSocket, reports system info/metrics/updates,
 runs upgrade/autoremove/reboot/shutdown/command/self-update jobs, handles live RPCs
@@ -8,22 +8,25 @@ a root web terminal (pty).
 Python 3.7+, standard library only. Runs as root.
 
 Usage:
-  uc-agent enroll --hub https://hub.example.com --token TOKEN
-  uc-agent run
-  uc-agent update [--force]
-  uc-agent status
-  uc-agent version
+  aptdeck-agent enroll --hub https://hub.example.com --token TOKEN
+  aptdeck-agent run
+  aptdeck-agent update [--force]
+  aptdeck-agent status
+  aptdeck-agent version
 """
 import base64, codecs, fcntl, hashlib, json, os, platform, pty, pwd, queue, re, shutil
 import signal, socket, ssl, struct, subprocess, sys, termios, threading, time
 import urllib.error, urllib.parse, urllib.request
 
-VERSION = "0.2.2"
-CONFIG = os.environ.get("UC_CONFIG", "/etc/update-center/agent.json")
+VERSION = "0.3.0"
+CONFIG = os.environ.get("APTDECK_CONFIG", "/etc/aptdeck/agent.json")
+OLD_CONFIG = "/etc/update-center/agent.json"  # AptDeck was called Update Center before 0.3.0
+if "APTDECK_CONFIG" not in os.environ and not os.path.exists(CONFIG) and os.path.exists(OLD_CONFIG):
+    CONFIG = OLD_CONFIG
 METRICS_EVERY = 10
 EXEC_TIMEOUT = 3600
-UPGRADE_TIMEOUT = int(os.environ.get("UC_UPGRADE_TIMEOUT", "3600"))
-DETACH_JOBS = os.environ.get("UC_DETACH_JOBS") == "1"
+UPGRADE_TIMEOUT = int(os.environ.get("APTDECK_UPGRADE_TIMEOUT", "3600"))
+DETACH_JOBS = os.environ.get("APTDECK_DETACH_JOBS") == "1"
 
 SAFE_PKG_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9.+_:~-]{0,127}$")
 SAFE_UNIT_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.@:-]{0,127}$")
@@ -824,18 +827,18 @@ def job_shutdown(job_id):
 
 
 def download_and_stage_agent(hub_url):
-    """Downloads /agent/uc-agent.py from hub, syntax-checks it, and atomically replaces __file__.
+    """Downloads /agent/aptdeck-agent.py from hub, syntax-checks it, and atomically replaces __file__.
     Returns (changed: bool, new_version: str, new_sha: str)."""
-    url = hub_url.rstrip("/") + "/agent/uc-agent.py"
+    url = hub_url.rstrip("/") + "/agent/aptdeck-agent.py"
     target = os.path.abspath(__file__)
     cur_sha = agent_sha(target)
     tmp = target + ".new"
     try:
-        req = urllib.request.Request(url, headers={"User-Agent": "uc-agent/" + VERSION})
+        req = urllib.request.Request(url, headers={"User-Agent": "aptdeck-agent/" + VERSION})
         with urllib.request.urlopen(req, timeout=30) as r:
             data = r.read()
         if b"def main():" not in data:
-            raise RuntimeError("downloaded file does not look like uc-agent.py")
+            raise RuntimeError("downloaded file does not look like aptdeck-agent.py")
         new_sha = hashlib.sha256(data).hexdigest()[:12]
         m = re.search(r'^VERSION\s*=\s*"([^"]+)"', data.decode(errors="replace"), re.M)
         new_ver = m.group(1) if m else "unknown"
@@ -859,7 +862,7 @@ def download_and_stage_agent(hub_url):
 
 def job_agent_update(job_id):
     cfg = load_config()
-    url = cfg["hub"].rstrip("/") + "/agent/uc-agent.py"
+    url = cfg["hub"].rstrip("/") + "/agent/aptdeck-agent.py"
     cur_sha = agent_sha()
     LINK.send({"type": "job_output", "job_id": job_id, "data": "Downloading %s (current v%s %s)…\n" % (url, VERSION, cur_sha)})
     try:
@@ -1228,7 +1231,7 @@ def run():
     if url.startswith("ws://"):
         log("WARNING: hub URL is not HTTPS — traffic (incl. terminal) is unencrypted")
     headers = {"Authorization": "Bearer %s:%s" % (cfg["host_id"], cfg["secret"]),
-               "User-Agent": "uc-agent/" + VERSION}
+               "User-Agent": "aptdeck-agent/" + VERSION}
     for target in (pkg_worker, metrics_loop):
         bg(target)
     delay = 5
@@ -1280,26 +1283,26 @@ def enroll(hub, token):
 
 def cli_update(force=False):
     if os.geteuid() != 0:
-        sys.exit("error: run as root (sudo uc-agent update)")
+        sys.exit("error: run as root (sudo aptdeck-agent update)")
     cfg = load_config()
     cur_sha = agent_sha()
     changed, new_ver, new_sha = download_and_stage_agent(cfg["hub"])
     if not changed and not force:
         print("Already up to date: v%s (%s)" % (new_ver, new_sha))
         return
-    print("Updated uc-agent: v%s (%s) -> v%s (%s)" % (VERSION, cur_sha, new_ver, new_sha))
-    if has_systemd() and sh(["systemctl", "is-active", "--quiet", "uc-agent"])[0] == 0:
-        sh(["systemctl", "restart", "uc-agent"])
-        print("Restarted systemd service uc-agent.")
-    elif shutil.which("rc-service") and sh(["rc-service", "uc-agent", "status"])[0] == 0:
-        sh(["rc-service", "uc-agent", "restart"])
-        print("Restarted OpenRC service uc-agent.")
+    print("Updated aptdeck-agent: v%s (%s) -> v%s (%s)" % (VERSION, cur_sha, new_ver, new_sha))
+    if has_systemd() and sh(["systemctl", "is-active", "--quiet", "aptdeck-agent"])[0] == 0:
+        sh(["systemctl", "restart", "aptdeck-agent"])
+        print("Restarted systemd service aptdeck-agent.")
+    elif shutil.which("rc-service") and sh(["rc-service", "aptdeck-agent", "status"])[0] == 0:
+        sh(["rc-service", "aptdeck-agent", "restart"])
+        print("Restarted OpenRC service aptdeck-agent.")
     else:
-        print("Agent file updated on disk. Restart your running uc-agent process to apply.")
+        print("Agent file updated on disk. Restart your running aptdeck-agent process to apply.")
 
 
 def cli_status():
-    print("uc-agent v%s (%s)" % (VERSION, agent_sha()))
+    print("aptdeck-agent v%s (%s)" % (VERSION, agent_sha()))
     print("script: %s" % os.path.abspath(__file__))
     if os.path.exists(CONFIG):
         try:
@@ -1310,10 +1313,10 @@ def cli_status():
     else:
         print("config: %s (not enrolled)" % CONFIG)
     if has_systemd():
-        _, st = sh(["systemctl", "is-active", "uc-agent"], merge_stderr=True)
+        _, st = sh(["systemctl", "is-active", "aptdeck-agent"], merge_stderr=True)
         print("systemd service: %s" % (st.strip() or "inactive"))
     elif shutil.which("rc-service"):
-        _, st = sh(["rc-service", "uc-agent", "status"], merge_stderr=True)
+        _, st = sh(["rc-service", "aptdeck-agent", "status"], merge_stderr=True)
         print("openrc service: %s" % (st.strip() or "stopped"))
 
 

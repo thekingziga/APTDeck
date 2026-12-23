@@ -1,4 +1,4 @@
-# Using Update Center
+# Using AptDeck
 
 ## Dashboard (Hosts)
 Summary bar (total hosts, online, pending updates, reboots needed) plus one card per server: online dot, uptime, OS, CPU / RAM / disk bars, Raspberry Pi temperature and badges:
@@ -67,3 +67,22 @@ Global log of everything: updates found, jobs started/finished (and by whom: `we
 
 ## Settings
 Change your password (signs out all sessions) and sign out.
+
+### Team and roles
+Admins add people under **Settings → Team**.
+
+| | Viewer | Operator | Admin |
+|---|---|---|---|
+| See hosts, updates, jobs and activity | ✅ | ✅ | ✅ |
+| Install updates, reboot, answer approvals | | ✅ | ✅ |
+| Manage services, containers, processes and holds; read logs | | ✅ | ✅ |
+| Terminal, shell commands, power off | | | ✅ |
+| Policies, rename / tag / add / remove hosts, team | | | ✅ |
+
+Job output is visible to everyone who can sign in, so avoid commands that print secrets.
+People in `DISCORD_ALLOWED_USERS` can use every bot command, whatever their role on the website.
+
+**Forgot a password?** An admin can set a new one. If no admin can sign in, run this on the hub:
+```bash
+docker exec aptdeck node server/reset-password.js <username>
+```

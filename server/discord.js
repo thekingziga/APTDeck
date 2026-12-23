@@ -58,7 +58,7 @@ const commands = [
     .addStringOption(hostOpt)
     .addIntegerOption((o) => o.setName('minutes').setDescription('Minutes from now (0 to cancel)').setRequired(true).setMinValue(0).setMaxValue(10080)),
   new SlashCommandBuilder().setName('poweroff').setDescription('Power off a host (asks for confirmation)').addStringOption(hostOpt),
-  new SlashCommandBuilder().setName('update-agent').setDescription('Self-update the Update Center agent on a host or all hosts')
+  new SlashCommandBuilder().setName('update-agent').setDescription('Self-update the AptDeck agent on a host or all hosts')
     .addStringOption((o) => o.setName('host').setDescription('Host name or "all"').setRequired(true).setAutocomplete(true))
     .addBooleanOption((o) => o.setName('force').setDescription('Re-sync even if already up to date')),
   new SlashCommandBuilder().setName('approvals').setDescription('Show pending approvals'),

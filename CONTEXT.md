@@ -1,4 +1,4 @@
-# Project Context — Update Center (Linux fleet manager)
+# Project Context — AptDeck (Linux fleet manager)
 
 > **For any AI agent / new chat:** read this file first, then `AGENTS.md`.
 > Keep it updated: append to the **Conversation log** at the end of every session
@@ -24,7 +24,7 @@ A self-hosted website + agent to manage any Linux distro:
  Browser ──HTTPS/WSS──┐
  Discord bot ─────────┤  HUB  (Node.js, server/)  ── SQLite (data/hub.db)
                       │
- Agents ──outbound WSS┘  (Python 3 stdlib only, agent/uc-agent.py, runs as root via systemd)
+ Agents ──outbound WSS┘  (Python 3 stdlib only, agent/aptdeck-agent.py, runs as root via systemd)
 ```
 - **Agents connect outbound** → works behind NAT (RPi at home), no open ports on servers.
 - **Hub**: Node ≥22 (uses built-in `node:sqlite`, `node:crypto`). Deps: `ws`, `discord.js`, `@xterm/*`.
@@ -238,3 +238,12 @@ Discord `/run` (gated), agent self-update.
   commands, roadmap, and deploy cheat sheet.
 - Next steps: user to update `.github/workflows/docker.yml` and `ci.yml` in GitHub UI, then tag/push `v0.2.2`
   to publish the Hub-only image to Docker Hub; smoke-test the generated `.deb` on a real Debian/RPi host.
+
+### 2026-12-23 — Session 8 (v0.3.0 — AptDeck)
+- User picked the name **AptDeck** and renamed the GitHub repo. In between, an old Next.js + Go prototype in another folder
+  was extended by mistake; the user confirmed that Update Center *is* AptDeck, so its useful ideas came here.
+- Renamed everything visible, the agent, its paths and the Docker image (`thekingziga/aptdeck`), and kept what old agents need.
+- Added viewer / operator / admin roles, a Team page, a fuller audit log and `server/reset-password.js`.
+- User wants: public image on Docker Hub, code on GitHub, no passwords or private server details in either.
+- Fixed both GitHub workflows and retook the README screenshots.
+- Next: try the installer and a reboot on a real machine; two-factor login.

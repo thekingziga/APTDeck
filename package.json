@@ -1,6 +1,6 @@
 {
-  "name": "update-center",
-  "version": "0.2.2",
+  "name": "aptdeck",
+  "version": "0.3.0",
   "private": true,
   "description": "Self-hosted Linux fleet manager: web terminal, updates, reboots, policies, Discord bot",
   "type": "module",
@@ -21,7 +21,7 @@
   "license": "MIT",
   "repository": {
     "type": "git",
-    "url": "https://github.com/thekingziga/update-center.git"
+    "url": "https://github.com/thekingziga/aptdeck.git"
   },
-  "homepage": "https://github.com/thekingziga/update-center"
+  "homepage": "https://github.com/thekingziga/aptdeck"
 }

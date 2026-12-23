@@ -1,5 +1,5 @@
 #!/bin/sh
-# Update Center native Linux agent installer.
+# AptDeck native Linux agent installer.
 #   curl -fsSL https://HUB/install.sh | sudo sh -s -- --hub https://HUB --token TOKEN
 # Installs the .deb package on Debian/Ubuntu/Raspberry Pi OS (when dpkg is available),
 # or installs natively with systemd / OpenRC / cron on Fedora/RHEL, Arch, openSUSE, and Alpine.
@@ -19,27 +19,27 @@ while [ $# -gt 0 ]; do
   esac
 done
 
-DIR=/opt/update-center
-BIN=/usr/local/bin/uc-agent
-CONF=/etc/update-center/agent.json
-UNIT=/etc/systemd/system/uc-agent.service
-OPENRC=/etc/init.d/uc-agent
-CRONFILE=/etc/cron.d/uc-agent
+DIR=/opt/aptdeck-agent
+BIN=/usr/local/bin/aptdeck-agent
+CONF=/etc/aptdeck/agent.json
+UNIT=/etc/systemd/system/aptdeck-agent.service
+OPENRC=/etc/init.d/aptdeck-agent
+CRONFILE=/etc/cron.d/aptdeck-agent
 
 [ "$(id -u)" = 0 ] || die "run as root (sudo)"
 
 if [ -n "$UNINSTALL" ]; then
-  systemctl disable --now uc-agent 2>/dev/null || true
-  rc-service uc-agent stop 2>/dev/null || true
-  rc-update del uc-agent default 2>/dev/null || true
-  if command -v dpkg >/dev/null 2>&1 && dpkg -s update-center-agent >/dev/null 2>&1; then
-    dpkg --purge update-center-agent >/dev/null 2>&1 || true
+  systemctl disable --now aptdeck-agent 2>/dev/null || true
+  rc-service aptdeck-agent stop 2>/dev/null || true
+  rc-update del aptdeck-agent default 2>/dev/null || true
+  if command -v dpkg >/dev/null 2>&1 && dpkg -s aptdeck-agent >/dev/null 2>&1; then
+    dpkg --purge aptdeck-agent >/dev/null 2>&1 || true
   fi
   rm -f "$CRONFILE" "$UNIT" "$OPENRC" "$BIN"
-  pkill -f "$DIR/uc-agent.py run" 2>/dev/null || true
-  rm -rf "$DIR" /etc/update-center
+  pkill -f "$DIR/aptdeck-agent.py run" 2>/dev/null || true
+  rm -rf "$DIR" /etc/aptdeck
   systemctl daemon-reload 2>/dev/null || true
-  echo "Update Center agent removed."; exit 0
+  echo "AptDeck agent removed."; exit 0
 fi
 
 [ -n "$HUB" ] || die "--hub is required"
@@ -61,8 +61,8 @@ fetch() { if command -v curl >/dev/null 2>&1; then curl -fsSL "$1" -o "$2"; else
 
 INSTALLED_DEB=0
 if command -v dpkg >/dev/null 2>&1 && command -v systemctl >/dev/null 2>&1 && [ -d /run/systemd/system ]; then
-  TMP_DEB="/tmp/update-center-agent.$$.deb"
-  if fetch "$HUB/agent/update-center-agent.deb" "$TMP_DEB" 2>/dev/null && dpkg -i "$TMP_DEB" >/dev/null 2>&1; then
+  TMP_DEB="/tmp/aptdeck-agent.$$.deb"
+  if fetch "$HUB/agent/aptdeck-agent.deb" "$TMP_DEB" 2>/dev/null && dpkg -i "$TMP_DEB" >/dev/null 2>&1; then
     INSTALLED_DEB=1
   fi
   rm -f "$TMP_DEB"
@@ -70,33 +70,48 @@ fi
 
 if [ "$INSTALLED_DEB" = "0" ]; then
   mkdir -p "$DIR" /usr/local/bin
-  fetch "$HUB/agent/uc-agent.py" "$DIR/uc-agent.py.new"
-  "$PY" -m py_compile "$DIR/uc-agent.py.new" || die "downloaded agent is invalid"
-  mv "$DIR/uc-agent.py.new" "$DIR/uc-agent.py"
-  chmod 700 "$DIR/uc-agent.py"
+  fetch "$HUB/agent/aptdeck-agent.py" "$DIR/aptdeck-agent.py.new"
+  "$PY" -m py_compile "$DIR/aptdeck-agent.py.new" || die "downloaded agent is invalid"
+  mv "$DIR/aptdeck-agent.py.new" "$DIR/aptdeck-agent.py"
+  chmod 700 "$DIR/aptdeck-agent.py"
   rm -rf "$DIR/__pycache__"
   cat > "$BIN" <<EOF
 #!/bin/sh
-exec "$PY" "$DIR/uc-agent.py" "\$@"
+exec "$PY" "$DIR/aptdeck-agent.py" "\$@"
 EOF
   chmod 755 "$BIN"
 fi
 
+# Before 0.3.0 the agent was called uc-agent (Update Center): keep its enrollment, remove the rest.
+if [ -d /opt/update-center ] || [ -f /etc/update-center/agent.json ]; then
+  if [ ! -f "$CONF" ] && [ -f /etc/update-center/agent.json ]; then
+    mkdir -p -m 700 /etc/aptdeck
+    cp -p /etc/update-center/agent.json "$CONF"
+  fi
+  systemctl disable --now uc-agent 2>/dev/null || true
+  rc-service uc-agent stop 2>/dev/null || true
+  rc-update del uc-agent default 2>/dev/null || true
+  rm -f /etc/cron.d/uc-agent /etc/systemd/system/uc-agent.service /etc/init.d/uc-agent /usr/local/bin/uc-agent
+  pkill -f "/opt/update-center/uc-agent.py run" 2>/dev/null || true
+  if command -v dpkg >/dev/null 2>&1; then dpkg --purge update-center-agent >/dev/null 2>&1 || true; fi
+  rm -rf /opt/update-center /etc/update-center
+fi
+
 if [ ! -f "$CONF" ]; then
   [ -n "$TOKEN" ] || die "--token is required for the first install"
-  "$PY" "$DIR/uc-agent.py" enroll --hub "$HUB" --token "$TOKEN"
+  "$PY" "$DIR/aptdeck-agent.py" enroll --hub "$HUB" --token "$TOKEN"
 fi
 
 if command -v systemctl >/dev/null 2>&1 && [ -d /run/systemd/system ]; then
   if [ "$INSTALLED_DEB" = "0" ]; then
     cat > "$UNIT" <<EOF
 [Unit]
-Description=Update Center agent
+Description=AptDeck agent
 After=network-online.target
 Wants=network-online.target
 
 [Service]
-ExecStart=$PY $DIR/uc-agent.py run
+ExecStart=$PY $DIR/aptdeck-agent.py run
 Restart=always
 RestartSec=5
 KillMode=process
@@ -106,33 +121,33 @@ WantedBy=multi-user.target
 EOF
     systemctl daemon-reload
   fi
-  systemctl enable uc-agent >/dev/null 2>&1
-  systemctl restart uc-agent
+  systemctl enable aptdeck-agent >/dev/null 2>&1
+  systemctl restart aptdeck-agent
   if [ "$INSTALLED_DEB" = "1" ]; then
-    echo "Agent installed via .deb package and running: systemctl status uc-agent"
+    echo "Agent installed via .deb package and running: systemctl status aptdeck-agent"
   else
-    echo "Agent installed and running (systemd): systemctl status uc-agent"
+    echo "Agent installed and running (systemd): systemctl status aptdeck-agent"
   fi
 elif [ -x /sbin/openrc-run ] && command -v rc-service >/dev/null 2>&1; then
   cat > "$OPENRC" <<EOF
 #!/sbin/openrc-run
-description="Update Center agent"
+description="AptDeck agent"
 command="$PY"
-command_args="$DIR/uc-agent.py run"
+command_args="$DIR/aptdeck-agent.py run"
 command_background=yes
-pidfile="/run/uc-agent.pid"
-output_log="/var/log/uc-agent.log"
-error_log="/var/log/uc-agent.log"
+pidfile="/run/aptdeck-agent.pid"
+output_log="/var/log/aptdeck-agent.log"
+error_log="/var/log/aptdeck-agent.log"
 depend() { need net; }
 EOF
   chmod 755 "$OPENRC"
-  rc-update add uc-agent default >/dev/null 2>&1 || true
-  rc-service uc-agent restart
-  echo "Agent installed and running (OpenRC): rc-service uc-agent status"
+  rc-update add aptdeck-agent default >/dev/null 2>&1 || true
+  rc-service aptdeck-agent restart
+  echo "Agent installed and running (OpenRC): rc-service aptdeck-agent status"
 else
   cat > "$DIR/ensure-running.sh" <<EOF
 #!/bin/sh
-pgrep -f "$DIR/uc-agent.py run" >/dev/null 2>&1 || nohup "$PY" "$DIR/uc-agent.py" run >>/var/log/uc-agent.log 2>&1 &
+pgrep -f "$DIR/aptdeck-agent.py run" >/dev/null 2>&1 || nohup "$PY" "$DIR/aptdeck-agent.py" run >>/var/log/aptdeck-agent.log 2>&1 &
 EOF
   chmod 700 "$DIR/ensure-running.sh"
   if [ -d /etc/cron.d ]; then
@@ -142,7 +157,7 @@ EOF
 EOF
     chmod 644 "$CRONFILE"
   fi
-  pkill -f "$DIR/uc-agent.py run" 2>/dev/null || true
+  pkill -f "$DIR/aptdeck-agent.py run" 2>/dev/null || true
   "$DIR/ensure-running.sh"
-  echo "Agent started in background (log: /var/log/uc-agent.log)."
+  echo "Agent started in background (log: /var/log/aptdeck-agent.log)."
 fi

@@ -1,17 +1,23 @@
 // Browser WebSocket clients: live broadcasts + terminal session relay.
 import { sendToAgent, isOnline } from './agents.js';
 import { logEvent, bundledAgent } from './db.js';
+import { hasRole } from './auth.js';
 
-const clients = new Set();
+const clients = new Map(); // ws -> user
 const terminals = new Map(); // sid -> { ws, hostId }
 
 export function broadcast(msg) {
   const data = JSON.stringify(msg);
-  for (const ws of clients) if (ws.readyState === 1) ws.send(data);
+  for (const ws of clients.keys()) if (ws.readyState === 1) ws.send(data);
+}
+
+/** Closes a user's live connections and terminals, after a role or password change. */
+export function disconnectUser(userId) {
+  for (const [ws, user] of clients) if (user.id === userId) ws.close(4001, 'signed out');
 }
 
 export function handleUiConnection(ws, user) {
-  clients.add(ws);
+  clients.set(ws, user);
   const b = bundledAgent();
   ws.send(JSON.stringify({ type: 'hub_info', agent_version: b.version, agent_sha: b.sha }));
   ws.on('message', (raw) => {
@@ -20,6 +26,7 @@ export function handleUiConnection(ws, user) {
     if (typeof m.sid !== 'string' || m.sid.length > 64) return;
     const t = terminals.get(m.sid);
     if (m.type === 'term_open') {
+      if (!hasRole(user, 'admin')) return ws.send(JSON.stringify({ type: 'term_exit', sid: m.sid, reason: 'only admins can use the terminal' }));
       if (t || !isOnline(m.host_id)) return ws.send(JSON.stringify({ type: 'term_exit', sid: m.sid, reason: 'host offline' }));
       terminals.set(m.sid, { ws, hostId: m.host_id });
       sendToAgent(m.host_id, { type: 'term_open', sid: m.sid, cols: m.cols | 0 || 80, rows: m.rows | 0 || 24 });

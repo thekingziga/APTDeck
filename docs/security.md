@@ -1,11 +1,12 @@
 # Security
 
-Update Center gives **root on every connected server** to whoever is logged into the hub.
+AptDeck gives **root on every connected server** to every hub **admin**.
 Treat the hub like the keys to all your servers.
 
 ## Checklist
 - [ ] Hub only over **HTTPS** (Caddy profile) or only inside a **VPN** (Tailscale/WireGuard).
 - [ ] Strong, unique admin password (≥ 10 characters, use a password manager).
+- [ ] Give each person their own account with the lowest role that works (see [usage.md](usage.md#team-and-roles)).
 - [ ] `DISCORD_ALLOWED_USERS` contains only you (and people you trust with root), channel is private.
 - [ ] Back up `hub.db` and keep the backup private.
 - [ ] Remove hosts you no longer manage (revokes their secret).
@@ -25,10 +26,11 @@ Treat the hub like the keys to all your servers.
 | Agent identity | each agent gets its own random secret (stored hashed on the hub, mode 600 on the server) |
 | Network | agents connect **out** to the hub; servers expose no ports. TLS is verified by the agent. |
 | Discord | allow-list of user IDs for commands and buttons |
-| Audit | every job, terminal session, approval and decision is logged with who did it |
+| Roles | checked on the hub for every request and for the terminal; role and password changes close open sessions at once |
+| Audit | every sign-in, job, terminal session, approval, policy change and team change is logged with who did it |
 
 ## Known limits
-- One admin account (no roles / 2FA yet — on the roadmap).
+- No two-factor login yet (on the roadmap).
 - The hub stores job output (may contain package names / command output) in its database.
 - If the hub is compromised, all agents can be controlled. That is inherent to the design.
 

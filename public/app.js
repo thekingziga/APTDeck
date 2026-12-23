@@ -1,10 +1,10 @@
 'use strict';
-// Update Center web UI — vanilla JS, hash router, live updates over /ws/ui.
+// AptDeck web UI — vanilla JS, hash router, live updates over /ws/ui.
 
 const $ = (sel, root = document) => root.querySelector(sel);
 const app = $('#app');
 const S = {
-  user: null, agentVersion: '0.2.2', agentSha: '', hosts: new Map(), approvals: [], ws: null, view: null, detail: null,
+  user: null, agentVersion: '0.3.0', agentSha: '', hosts: new Map(), approvals: [], ws: null, view: null, detail: null,
   filterTag: '', search: '', bulkMode: false, selected: new Set(),
 };
 
@@ -76,7 +76,8 @@ function connect() {
   const ws = new WebSocket(`${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/ws/ui`);
   S.ws = ws;
   ws.onopen = () => $('#conn').classList.add('on');
-  ws.onclose = () => {
+  ws.onclose = (ev) => {
+    if (ev.code === 4001) { S.ws = null; S.user = null; $('#conn').classList.remove('on'); return run(route)(); } // role or password changed
     $('#conn').classList.remove('on');
     S.ws = null;
     if (S.detail?.term) S.detail.term.write('\r\n\x1b[31m[connection to hub lost]\x1b[0m\r\n');
@@ -181,6 +182,7 @@ async function route() {
   if (!S.user) {
     const st = await api('GET', '/api/state');
     S.user = st.user;
+    document.body.dataset.role = S.user?.role || '';
     if (st.agent_version) S.agentVersion = st.agent_version;
     if (st.agent_sha) S.agentSha = st.agent_sha;
     if (!S.user) { $('#topbar').hidden = true; return viewAuth(st.setup_needed); }
@@ -192,7 +194,7 @@ async function route() {
   if (page === 'host' && id) return viewHost(decodeURIComponent(id));
   if (page === 'approvals') return viewApprovals();
   if (page === 'activity') return viewActivity();
-  if (page === 'add') return viewAdd();
+  if (page === 'add' && S.user.role === 'admin') return viewAdd();
   if (page === 'settings') return viewSettings();
   return viewHosts();
 }
@@ -212,6 +214,7 @@ function viewAuth(setup) {
     const f = new FormData(e.target);
     const r = await api('POST', setup ? '/api/setup' : '/api/login', { username: String(f.get('username') || '').trim(), password: f.get('password') });
     S.user = r.user;
+    document.body.dataset.role = S.user.role;
     await startSession();
     route();
   });
@@ -1205,7 +1208,7 @@ function viewAdd() {
     <div class="row">
       <input id="label" placeholder="Label (optional, e.g. rpi4-garage)">
       <button class="primary" id="gen">Generate install command</button>
-      <a class="btn" href="/agent/update-center-agent.deb" download>⬇ Download .deb</a>
+      <a class="btn" href="/agent/aptdeck-agent.deb" download>⬇ Download .deb</a>
     </div>
     <div id="cmd"></div>
     <p class="muted small">Make sure the URL in the command is reachable from the server. Set <code>PUBLIC_URL</code> on the hub (and use HTTPS) for servers on the internet.</p></div>`;
@@ -1221,6 +1224,62 @@ function viewAdd() {
   });
 }
 
+const ROLE_TEXT = {
+  viewer: 'can look at everything',
+  operator: 'can also run updates and reboots, and manage services and containers',
+  admin: 'can do everything, including the root terminal, commands, policies, hosts and team',
+};
+
+async function renderTeam() {
+  const users = await api('GET', '/api/users');
+  const box = $('#team');
+  if (!box) return;
+  const options = (sel) => Object.keys(ROLE_TEXT).map((r) => `<option value="${r}" ${r === sel ? 'selected' : ''}>${r}</option>`).join('');
+  box.innerHTML = `<h2>Team</h2>
+    <div class="table-wrap"><table><thead><tr><th>Username</th><th>Role</th><th>Added</th><th></th></tr></thead><tbody>
+      ${users.map((u) => `<tr><td><b>${esc(u.username)}</b></td>
+        <td>${u.id === S.user.id ? `${esc(u.role)} (you)` : `<select data-urole="${u.id}" aria-label="Role of ${esc(u.username)}">${options(u.role)}</select>`}</td>
+        <td class="small muted">${when(u.created_at)}</td>
+        <td><div class="actions-cell">${u.id === S.user.id ? '' : `<button class="small" data-upass="${u.id}">Set password</button><button class="small danger" data-udel="${u.id}">Remove</button>`}</div></td></tr>`).join('')}
+    </tbody></table></div>
+    <form class="row" id="add-user">
+      <input name="username" placeholder="Username" aria-label="Username" autocomplete="off" required>
+      <input name="password" type="password" placeholder="First password (10+ characters)" aria-label="First password" autocomplete="new-password" minlength="10" required style="min-width:240px">
+      <select name="role" aria-label="Role">${options('viewer')}</select>
+      <button class="primary">Add person</button></form>
+    <ul class="muted small">${Object.entries(ROLE_TEXT).map(([r, t]) => `<li><b>${r}</b> ${t}</li>`).join('')}</ul>`;
+  const nameOf = (id) => users.find((u) => u.id === Number(id)).username;
+  for (const s of box.querySelectorAll('[data-urole]')) {
+    s.onchange = async () => {
+      try { await api('PATCH', `/api/users/${s.dataset.urole}`, { role: s.value }); toast(`${nameOf(s.dataset.urole)} is now ${s.value}.`); }
+      catch (e) { toast(e.message, true); }
+      run(renderTeam)();
+    };
+  }
+  for (const b of box.querySelectorAll('[data-upass]')) {
+    b.onclick = run(async () => {
+      const password = prompt(`New password for ${nameOf(b.dataset.upass)} (10+ characters). They are signed out.`);
+      if (!password) return;
+      await api('PATCH', `/api/users/${b.dataset.upass}`, { password });
+      toast('Password set.');
+    });
+  }
+  for (const b of box.querySelectorAll('[data-udel]')) {
+    b.onclick = run(async () => {
+      if (!confirm(`Remove ${nameOf(b.dataset.udel)}? They are signed out at once.`)) return;
+      await api('DELETE', `/api/users/${b.dataset.udel}`);
+      run(renderTeam)();
+    });
+  }
+  $('#add-user').onsubmit = run(async (e) => {
+    e.preventDefault();
+    const f = e.target;
+    await api('POST', '/api/users', { username: f.username.value.trim(), password: f.password.value, role: f.role.value });
+    toast(`${f.username.value.trim()} can sign in now.`);
+    run(renderTeam)();
+  });
+}
+
 function viewSettings() {
   S.view = 'settings';
   app.innerHTML = `<h1>Settings</h1><div class="grid2" style="margin-top:16px">
@@ -1230,8 +1289,11 @@ function viewSettings() {
       <div><button class="primary">Change password</button></div></form>
     <div class="card stack"><h2>Signed in as ${esc(S.user.username)}</h2>
       <p class="muted">Bundled agent: <code>v${esc(S.agentVersion)}</code>${S.agentSha ? ` (<code>${esc(S.agentSha.slice(0, 7))}</code>)` : ''}. Connected hosts auto-update when a new agent is pushed (unless disabled in host Policy).</p>
+      <p class="muted">Your role: <b>${esc(S.user.role)}</b>, ${ROLE_TEXT[S.user.role]}.</p>
       <p class="muted">Discord bot, webhook and public URL are configured in the hub's <code>.env</code> file — see README.</p>
-      <div><button id="logout">Sign out</button></div></div></div>`;
+      <div><button id="logout">Sign out</button></div></div>
+    ${S.user.role === 'admin' ? '<div class="card stack" id="team" style="grid-column:1/-1"></div>' : ''}</div>`;
+  if (S.user.role === 'admin') run(renderTeam)();
   $('#pw').onsubmit = run(async (e) => {
     e.preventDefault();
     await api('POST', '/api/password', { old: e.target.old.value, new: e.target.new.value });

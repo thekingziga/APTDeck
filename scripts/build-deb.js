@@ -1,4 +1,4 @@
-// Builds update-center-agent_<version>_all.deb into the output directory (default: dist/).
+// Builds aptdeck-agent_<version>_all.deb into the output directory (default: dist/).
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 

@@ -21,7 +21,8 @@ const TYPES = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; ch
 // Explicit file map for things served outside public/.
 const EXTRA = {
   '/install.sh': 'agent/install.sh',
-  '/agent/uc-agent.py': 'agent/uc-agent.py',
+  '/agent/aptdeck-agent.py': 'agent/aptdeck-agent.py',
+  '/agent/uc-agent.py': 'agent/aptdeck-agent.py', // agents from before 0.3.0 update themselves from here
   '/vendor/xterm.js': 'node_modules/@xterm/xterm/lib/xterm.js',
   '/vendor/xterm.css': 'node_modules/@xterm/xterm/css/xterm.css',
   '/vendor/addon-fit.js': 'node_modules/@xterm/addon-fit/lib/addon-fit.js',
@@ -36,7 +37,7 @@ async function serveStatic(req, res, pathname) {
     res.writeHead(405, { Allow: 'GET, HEAD', ...SECURITY_HEADERS }).end('method not allowed');
     return;
   }
-  if (pathname === '/agent/update-center-agent.deb') {
+  if (pathname === '/agent/aptdeck-agent.deb') {
     const { filename, buffer } = getAgentDeb();
     res.writeHead(200, {
       'Content-Type': 'application/vnd.debian.binary-package',
@@ -110,7 +111,7 @@ server.on('upgrade', (req, socket, head) => {
 });
 
 failOrphanedJobs();
-server.listen(PORT, HOST, () => console.log(`Update Center hub on http://${HOST}:${PORT}`));
+server.listen(PORT, HOST, () => console.log(`AptDeck hub on http://${HOST}:${PORT}`));
 startScheduler();
 startDiscordBot().catch((e) => console.error('Discord bot failed to start:', e.message));
 

@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { spawn } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
@@ -152,8 +152,8 @@ function nextMessage(ws, predicate = () => true, timeoutMs = 5000) {
   });
 }
 
-test('Update Center hub end-to-end API, schedules, RPC, bulk actions, jobs, approvals and alerts', async (t) => {
-  const dir = mkdtempSync(join(tmpdir(), 'uc-test-'));
+test('AptDeck hub end-to-end API, schedules, RPC, bulk actions, jobs, approvals and alerts', async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'aptdeck-test-'));
   const dbPath = join(dir, 'hub.db');
   const port = await getFreePort();
   const base = `http://127.0.0.1:${port}`;
@@ -204,10 +204,10 @@ test('Update Center hub end-to-end API, schedules, RPC, bulk actions, jobs, appr
     const badMethod = await fetch(`${base}/install.sh`, { method: 'POST' });
     assert.equal(badMethod.status, 405);
 
-    const debRes = await fetch(`${base}/agent/update-center-agent.deb`);
+    const debRes = await fetch(`${base}/agent/aptdeck-agent.deb`);
     assert.equal(debRes.status, 200);
     assert.equal(debRes.headers.get('content-type'), 'application/vnd.debian.binary-package');
-    assert.match(debRes.headers.get('content-disposition'), /update-center-agent_0\.2\.2_all\.deb/);
+    assert.match(debRes.headers.get('content-disposition'), /aptdeck-agent_0\.3\.0_all\.deb/);
     const debBuf = Buffer.from(await debRes.arrayBuffer());
     assert.equal(debBuf.subarray(0, 8).toString('ascii'), '!<arch>\n');
 
@@ -224,13 +224,21 @@ test('Update Center hub end-to-end API, schedules, RPC, bulk actions, jobs, appr
     }
     assert.equal(members['debian-binary'].toString('ascii'), '2.0\n');
     const controlTar = gunzipSync(members['control.tar.gz']).toString('utf8');
-    assert.match(controlTar, /Package: update-center-agent/);
-    assert.match(controlTar, /Version: 0\.2\.2/);
+    assert.match(controlTar, /Package: aptdeck-agent/);
+    assert.match(controlTar, /Version: 0\.3\.0/);
     assert.match(controlTar, /Architecture: all/);
+    assert.match(controlTar, /Replaces: update-center-agent/);
     const dataTar = gunzipSync(members['data.tar.gz']).toString('utf8');
-    assert.match(dataTar, /\.\/opt\/update-center\/uc-agent\.py/);
-    assert.match(dataTar, /\.\/usr\/local\/bin\/uc-agent/);
-    assert.match(dataTar, /\.\/etc\/systemd\/system\/uc-agent\.service/);
+    assert.match(dataTar, /\.\/opt\/aptdeck-agent\/aptdeck-agent\.py/);
+    assert.match(dataTar, /\.\/usr\/local\/bin\/aptdeck-agent/);
+    assert.match(dataTar, /\.\/etc\/systemd\/system\/aptdeck-agent\.service/);
+  }
+
+  // Agents from before the rename update themselves from the old address
+  {
+    const [now, old] = await Promise.all(['aptdeck-agent.py', 'uc-agent.py'].map((f) => fetch(`${base}/agent/${f}`).then((r) => r.text())));
+    assert.ok(now.includes('def main():'));
+    assert.equal(old, now);
   }
 
   // 2. Initial state & setup & malformed cookie resilience
@@ -241,7 +249,7 @@ test('Update Center hub end-to-end API, schedules, RPC, bulk actions, jobs, appr
     const st = await r.json();
     assert.equal(st.setup_needed, true);
     assert.equal(st.user, null);
-    assert.equal(st.agent_version, '0.2.2');
+    assert.equal(st.agent_version, '0.3.0');
     assert.match(st.agent_sha, /^[0-9a-f]{12}$/);
     bundledSha = st.agent_sha;
 
@@ -255,7 +263,7 @@ test('Update Center hub end-to-end API, schedules, RPC, bulk actions, jobs, appr
     const setup = await req('POST', '/api/setup', { username: 'admin', password: 'supersecretpassword' });
     assert.equal(setup.status, 200);
     assert.equal(setup.json.user.username, 'admin');
-    assert.ok(cookie.startsWith('uc_session='));
+    assert.ok(cookie.startsWith('aptdeck_session='));
 
     const setup2 = await req('POST', '/api/setup', { username: 'admin2', password: 'supersecretpassword' });
     assert.equal(setup2.status, 403);
@@ -280,8 +288,8 @@ test('Update Center hub end-to-end API, schedules, RPC, bulk actions, jobs, appr
   let host1, host2;
   {
     const t1 = await req('POST', '/api/enroll-tokens', { label: 'box1' });
-    assert.ok(t1.json.deb_url.endsWith('/agent/update-center-agent.deb'));
-    assert.ok(t1.json.deb_command.includes('uc-agent enroll'));
+    assert.ok(t1.json.deb_url.endsWith('/agent/aptdeck-agent.deb'));
+    assert.ok(t1.json.deb_command.includes('aptdeck-agent enroll'));
     assert.equal(t1.json.docker_command, undefined);
     const e1 = await req('POST', '/api/agent/enroll', { token: t1.json.token, hostname: 'web-1' });
     assert.equal(e1.status, 200);
@@ -360,7 +368,7 @@ test('Update Center hub end-to-end API, schedules, RPC, bulk actions, jobs, appr
   const helloEv = nextMessage(uiWs, (m) => m.type === 'host_update' && m.host.id === host1.host_id);
   agentWs.send(JSON.stringify({
     type: 'hello',
-    agent_version: '0.2.2',
+    agent_version: '0.3.0',
     agent_sha: bundledSha,
     info: { os: 'Debian 12', kernel: '6.1.0', arch: 'x86_64', pkg_manager: 'apt', init: 'systemd' },
   }));
@@ -466,4 +474,102 @@ test('Update Center hub end-to-end API, schedules, RPC, bulk actions, jobs, appr
   }
 
   assert.equal(stderr, '');
+});
+
+test('Roles: each account can do only what its role allows', async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'aptdeck-roles-'));
+  const port = await getFreePort();
+  const base = `http://127.0.0.1:${port}`;
+  const env = { ...process.env, PORT: String(port), HOST: '127.0.0.1', DB_PATH: join(dir, 'hub.db') };
+  const proc = spawn(process.execPath, ['server/index.js'], { cwd: ROOT, env, stdio: 'ignore' });
+  t.after(async () => {
+    proc.kill();
+    if (proc.exitCode === null && proc.signalCode === null) await new Promise((r) => proc.once('exit', r));
+    rmSync(dir, { recursive: true, force: true });
+  });
+  await waitForHub(base);
+
+  const call = async (cookie, method, path, body) => {
+    const r = await fetch(base + path, { method, headers: { 'Content-Type': 'application/json', Cookie: cookie }, body: method === 'GET' ? undefined : JSON.stringify(body || {}) });
+    return { status: r.status, json: await r.json(), cookie: r.headers.get('set-cookie')?.split(';')[0] };
+  };
+  const PW = 'a-long-test-password';
+  const signIn = async (username, password = PW) => (await call('', 'POST', '/api/login', { username, password })).cookie;
+
+  const setup = await call('', 'POST', '/api/setup', { username: 'boss', password: PW });
+  assert.equal(setup.json.user.role, 'admin');
+  const c = { admin: setup.cookie };
+  for (const role of ['operator', 'viewer']) {
+    assert.equal((await call(c.admin, 'POST', '/api/users', { username: role, password: PW, role })).status, 200);
+    c[role] = await signIn(role);
+  }
+  assert.equal((await call(c.admin, 'POST', '/api/users', { username: 'VIEWER', password: PW, role: 'viewer' })).status, 409);
+  assert.equal((await call(c.admin, 'POST', '/api/users', { username: 'other', password: PW, role: 'root' })).status, 400);
+
+  const { token } = (await call(c.admin, 'POST', '/api/enroll-tokens')).json;
+  const id = (await call('', 'POST', '/api/agent/enroll', { token, hostname: 'box' })).json.host_id;
+  const H = `/api/hosts/${id}`;
+  // Lowest role that may do it. The host is offline, so an allowed call ends in 200 or 409, never 403.
+  const cases = [
+    ['viewer', 'GET', '/api/hosts'], ['viewer', 'GET', H], ['viewer', 'GET', '/api/events'], ['viewer', 'GET', '/api/approvals'],
+    ['viewer', 'POST', `${H}/rpc`, { action: 'services_list' }], ['viewer', 'POST', `${H}/rpc`, { action: 'procs_list' }],
+    ['operator', 'POST', `${H}/rpc`, { action: 'service_action' }], ['operator', 'POST', `${H}/rpc`, { action: 'service_logs' }],
+    ['operator', 'POST', `${H}/rpc`, { action: 'docker_action' }], ['operator', 'POST', `${H}/rpc`, { action: 'proc_kill' }],
+    ['operator', 'POST', `${H}/rpc`, { action: 'pkg_hold' }],
+    ['operator', 'POST', `${H}/refresh`], ['operator', 'POST', `${H}/jobs`, { kind: 'upgrade' }], ['operator', 'POST', `${H}/jobs`, { kind: 'reboot' }],
+    ['operator', 'POST', `${H}/schedule-reboot`, { at: Date.now() + 1e7 }], ['operator', 'DELETE', `${H}/schedule-reboot`],
+    ['operator', 'POST', '/api/approvals/1', { approve: false }], ['operator', 'POST', '/api/bulk', { host_ids: [id], action: 'upgrade' }],
+    ['admin', 'POST', `${H}/jobs`, { kind: 'exec', params: { command: 'id' } }], ['admin', 'POST', `${H}/jobs`, { kind: 'shutdown' }],
+    ['admin', 'POST', `${H}/jobs`, { kind: 'upgrade', params: { pre_cmd: 'id' } }], ['admin', 'POST', `${H}/jobs`, { kind: 'upgrade', params: { post_cmd: 'id' } }],
+    ['admin', 'POST', '/api/bulk', { host_ids: [id], action: 'exec', params: { command: 'id' } }],
+    ['admin', 'POST', '/api/bulk', { host_ids: [id], action: 'upgrade', params: { pre_cmd: 'id' } }],
+    ['admin', 'PATCH', H, { policy: { pre_update_cmd: 'id' } }], ['admin', 'PATCH', H, { name: 'box' }], ['admin', 'DELETE', `${H}/jobs`],
+    ['admin', 'POST', '/api/enroll-tokens'], ['admin', 'GET', '/api/users'], ['admin', 'POST', '/api/users', { username: 'x' }],
+    ['admin', 'PATCH', '/api/users/999', { role: 'admin' }], ['admin', 'DELETE', '/api/users/999'],
+  ];
+  const order = ['viewer', 'operator', 'admin'];
+  for (const [lowest, method, path, body] of cases) {
+    for (const role of order) {
+      const { status } = await call(c[role], method, path, body);
+      const label = `${role} ${method} ${path} ${JSON.stringify(body || '')} -> ${status}`;
+      if (order.indexOf(role) < order.indexOf(lowest)) assert.equal(status, 403, label);
+      else assert.ok(status !== 403 && status !== 401 && status < 500, label);
+    }
+  }
+  assert.equal((await call(c.viewer, 'DELETE', H)).status, 403);
+  assert.equal((await call(c.operator, 'DELETE', H)).status, 403);
+
+  // Terminal: refused for an operator. A role change closes the live connection.
+  const users = (await call(c.admin, 'GET', '/api/users')).json;
+  const op = users.find((u) => u.username === 'operator');
+  assert.ok(users.every((u) => !('pass_hash' in u)));
+  const ws = new WebSocket(`ws://127.0.0.1:${port}/ws/ui`, { headers: { Cookie: c.operator, Origin: base } });
+  await new Promise((r) => ws.once('open', r));
+  const refused = new Promise((r) => ws.on('message', (d) => { const m = JSON.parse(d); if (m.type === 'term_exit') r(m.reason); }));
+  ws.send(JSON.stringify({ type: 'term_open', sid: 's1', host_id: id }));
+  assert.match(await refused, /only admins/);
+  const closed = new Promise((r) => ws.once('close', r));
+  assert.equal((await call(c.admin, 'PATCH', `/api/users/${op.id}`, { role: 'viewer' })).status, 200);
+  assert.equal(await closed, 4001);
+  assert.equal((await call(c.operator, 'POST', `${H}/refresh`)).status, 403);
+
+  // An admin cannot lock themselves out; a new password or removal ends sessions.
+  const me = users.find((u) => u.username === 'boss');
+  assert.equal((await call(c.admin, 'PATCH', `/api/users/${me.id}`, { role: 'viewer' })).status, 409);
+  assert.equal((await call(c.admin, 'DELETE', `/api/users/${me.id}`)).status, 409);
+  assert.equal((await call(c.admin, 'PATCH', `/api/users/${op.id}`, { password: 'another-long-password' })).status, 200);
+  assert.equal((await call(c.operator, 'GET', '/api/hosts')).status, 401);
+  assert.ok(await signIn('operator', 'another-long-password'));
+  const viewer = users.find((u) => u.username === 'viewer');
+  assert.equal((await call(c.admin, 'DELETE', `/api/users/${viewer.id}`)).status, 200);
+  assert.equal((await call(c.viewer, 'GET', '/api/hosts')).status, 401);
+  assert.equal(await signIn('viewer'), undefined);
+
+  const log = (await call(c.admin, 'GET', '/api/events')).json.map((e) => e.message).join('\n');
+  for (const line of ['boss signed in', 'boss added viewer as viewer', 'boss made operator viewer', 'boss removed viewer', 'boss set a new password for operator', 'policy changed by web:boss']) assert.ok(log.includes(line), line);
+
+  // Password recovery from the command line
+  const out = execFileSync(process.execPath, ['--disable-warning=ExperimentalWarning', 'server/reset-password.js', 'boss'], { cwd: ROOT, env, encoding: 'utf8' });
+  assert.equal((await call(c.admin, 'GET', '/api/hosts')).status, 401);
+  assert.ok(await signIn('boss', /: (\S+)\n/.exec(out)[1]));
 });

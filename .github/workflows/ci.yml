@@ -15,19 +15,21 @@ jobs:
           cache: npm
       - run: npm ci
       - name: JavaScript syntax
-        run: for f in server/*.js public/app.js; do node --check "$f"; done
-      - name: Hub starts
+        run: for f in server/*.js public/app.js scripts/*.js test/*.js; do node --check "$f"; done
+      - name: Hub tests & .deb build
         run: |
-          DB_PATH=/tmp/ci.db PORT=8099 node server/index.js & sleep 3
-          curl -fsS http://127.0.0.1:8099/api/state
+          npm test
+          npm run build:deb
+          dpkg-deb --info dist/aptdeck-agent_*.deb
+          dpkg-deb --contents dist/aptdeck-agent_*.deb
       - uses: actions/setup-python@v5
         with:
-          python-version: "3.9"
-      - name: Agent compiles (Python 3.9)
-        run: python -m py_compile agent/uc-agent.py
-      - name: Shell syntax
-        run: sh -n agent/install.sh agent/docker-entrypoint.sh
-      - name: Docker images build
+          python-version: "3.12"
+      - name: Agent compiles & unit tests
         run: |
-          docker build -t hub-ci .
-          docker build -t agent-ci agent
+          python -m py_compile agent/aptdeck-agent.py
+          python -m unittest discover -s test -v
+      - name: Shell syntax
+        run: sh -n agent/install.sh agent/build-deb.sh scripts/release-docker.sh
+      - name: Hub Docker image builds
+        run: docker build -t hub-ci .

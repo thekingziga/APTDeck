@@ -19,12 +19,12 @@ If the bot is configured, notifications go to the bot's channel and the webhook 
    ```ini
    DISCORD_WEBHOOK_URL=https://discord.com/api/webhooks/123.../abc...
    ```
-4. Restart the hub: `docker compose up -d` (Docker) or `sudo systemctl restart update-center`.
+4. Restart the hub: `docker compose up -d` (Docker) or `sudo systemctl restart aptdeck`.
 
 ## Bot (commands + approval buttons)
 
 ### 1. Create the application
-1. Open <https://discord.com/developers/applications> → **New Application** → name it *Update Center*.
+1. Open <https://discord.com/developers/applications> → **New Application** → name it *AptDeck*.
 2. Left menu **Bot** → **Reset Token** → copy the token (shown only once). This is `DISCORD_TOKEN`.
    Keep it secret — anyone with it controls the bot.
 3. On the same page you can leave all *Privileged Gateway Intents* **off** (not needed).
@@ -48,7 +48,7 @@ DISCORD_CHANNEL_ID=123456789012345678
 DISCORD_GUILD_ID=123456789012345678
 DISCORD_ALLOWED_USERS=123456789012345678,234567890123456789
 ```
-Restart the hub and check the log — you should see `Discord: logged in as Update Center#1234`.
+Restart the hub and check the log — you should see `Discord: logged in as AptDeck#1234`.
 ```bash
 docker compose logs hub | grep -i discord
 ```
