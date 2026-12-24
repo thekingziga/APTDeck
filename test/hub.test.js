@@ -7,6 +7,8 @@ import { join, resolve } from 'node:path';
 import { createServer } from 'node:net';
 import { gunzipSync } from 'node:zlib';
 import WebSocket from 'ws';
+process.env.DB_PATH = ':memory:';
+const { codeAt } = await import('../server/totp.js');
 import { isValidCron, matchesCron, recentCronSlot, inTimeWindow } from '../server/cron.js';
 
 const ROOT = resolve(import.meta.dirname, '..');
@@ -207,7 +209,7 @@ test('AptDeck hub end-to-end API, schedules, RPC, bulk actions, jobs, approvals 
     const debRes = await fetch(`${base}/agent/aptdeck-agent.deb`);
     assert.equal(debRes.status, 200);
     assert.equal(debRes.headers.get('content-type'), 'application/vnd.debian.binary-package');
-    assert.match(debRes.headers.get('content-disposition'), /aptdeck-agent_0\.3\.0_all\.deb/);
+    assert.match(debRes.headers.get('content-disposition'), /aptdeck-agent_0\.4\.0_all\.deb/);
     const debBuf = Buffer.from(await debRes.arrayBuffer());
     assert.equal(debBuf.subarray(0, 8).toString('ascii'), '!<arch>\n');
 
@@ -225,7 +227,7 @@ test('AptDeck hub end-to-end API, schedules, RPC, bulk actions, jobs, approvals 
     assert.equal(members['debian-binary'].toString('ascii'), '2.0\n');
     const controlTar = gunzipSync(members['control.tar.gz']).toString('utf8');
     assert.match(controlTar, /Package: aptdeck-agent/);
-    assert.match(controlTar, /Version: 0\.3\.0/);
+    assert.match(controlTar, /Version: 0\.4\.0/);
     assert.match(controlTar, /Architecture: all/);
     assert.match(controlTar, /Replaces: update-center-agent/);
     const dataTar = gunzipSync(members['data.tar.gz']).toString('utf8');
@@ -249,7 +251,7 @@ test('AptDeck hub end-to-end API, schedules, RPC, bulk actions, jobs, approvals 
     const st = await r.json();
     assert.equal(st.setup_needed, true);
     assert.equal(st.user, null);
-    assert.equal(st.agent_version, '0.3.0');
+    assert.equal(st.agent_version, '0.4.0');
     assert.match(st.agent_sha, /^[0-9a-f]{12}$/);
     bundledSha = st.agent_sha;
 
@@ -368,7 +370,7 @@ test('AptDeck hub end-to-end API, schedules, RPC, bulk actions, jobs, approvals 
   const helloEv = nextMessage(uiWs, (m) => m.type === 'host_update' && m.host.id === host1.host_id);
   agentWs.send(JSON.stringify({
     type: 'hello',
-    agent_version: '0.3.0',
+    agent_version: '0.4.0',
     agent_sha: bundledSha,
     info: { os: 'Debian 12', kernel: '6.1.0', arch: 'x86_64', pkg_manager: 'apt', init: 'systemd' },
   }));
@@ -525,6 +527,11 @@ test('Roles: each account can do only what its role allows', async (t) => {
     ['admin', 'POST', '/api/bulk', { host_ids: [id], action: 'upgrade', params: { pre_cmd: 'id' } }],
     ['admin', 'PATCH', H, { policy: { pre_update_cmd: 'id' } }], ['admin', 'PATCH', H, { name: 'box' }], ['admin', 'DELETE', `${H}/jobs`],
     ['admin', 'POST', '/api/enroll-tokens'], ['admin', 'GET', '/api/users'], ['admin', 'POST', '/api/users', { username: 'x' }],
+    ['viewer', 'GET', `${H}/history?range=7d`], ['viewer', 'GET', '/api/report'], ['operator', 'POST', '/api/approvals/1', { answer: 'later' }],
+    ['admin', 'GET', '/api/channels'], ['admin', 'POST', '/api/channels', { type: 'nope' }], ['admin', 'PATCH', '/api/channels/9', {}], ['admin', 'DELETE', '/api/channels/9'],
+    ['admin', 'POST', '/api/channels/9/test'], ['admin', 'POST', '/api/telegram-chats', { token: 'x' }], ['admin', 'GET', '/api/discord'], ['admin', 'POST', '/api/discord', {}],
+    ['admin', 'POST', '/api/discord/code'], ['admin', 'POST', '/api/discord/test'], ['admin', 'GET', '/api/remote'], ['admin', 'POST', '/api/remote', { url: 'http://x' }],
+    ['admin', 'POST', '/api/remote/test'], ['admin', 'GET', '/api/upkeep'], ['admin', 'POST', '/api/report', {}],
     ['admin', 'PATCH', '/api/users/999', { role: 'admin' }], ['admin', 'DELETE', '/api/users/999'],
   ];
   const order = ['viewer', 'operator', 'admin'];
@@ -538,6 +545,28 @@ test('Roles: each account can do only what its role allows', async (t) => {
   }
   assert.equal((await call(c.viewer, 'DELETE', H)).status, 403);
   assert.equal((await call(c.operator, 'DELETE', H)).status, 403);
+
+  // Backup: admins only, and a real SQLite file.
+  for (const role of order) {
+    const r = await fetch(`${base}/api/backup`, { method: 'POST', headers: { 'Content-Type': 'application/json', Cookie: c[role] } });
+    assert.equal(r.status, role === 'admin' ? 200 : 403);
+    if (role === 'admin') assert.equal(Buffer.from(await r.arrayBuffer()).subarray(0, 15).toString(), 'SQLite format 3');
+  }
+
+  // Two-factor login over HTTP
+  {
+    const { secret } = (await call(c.viewer, 'POST', '/api/2fa/setup')).json;
+    const step = Math.floor(Date.now() / 30_000);
+    assert.equal((await call(c.viewer, 'POST', '/api/2fa/enable', { code: '000' })).status, 400);
+    assert.equal((await call(c.viewer, 'POST', '/api/2fa/enable', { code: codeAt(secret, step) })).json.recovery.length, 8);
+    const ask = await call('', 'POST', '/api/login', { username: 'viewer', password: PW });
+    assert.deepEqual([ask.json, ask.cookie], [{ need_code: true }, undefined]);
+    assert.equal((await call('', 'POST', '/api/login', { username: 'viewer', password: PW, code: codeAt(secret, step) })).status, 401); // used already
+    assert.ok((await call('', 'POST', '/api/login', { username: 'viewer', password: PW, code: codeAt(secret, step + 1) })).cookie);
+    assert.equal((await call(c.viewer, 'POST', '/api/2fa/disable', { password: 'wrong' })).status, 403);
+    assert.equal((await call(c.viewer, 'POST', '/api/2fa/disable', { password: PW })).status, 200);
+    assert.equal((await call(c.admin, 'POST', '/api/remote', { url: 'https://deck.example.com', open_panel: true })).status, 409);
+  }
 
   // Terminal: refused for an operator. A role change closes the live connection.
   const users = (await call(c.admin, 'GET', '/api/users')).json;

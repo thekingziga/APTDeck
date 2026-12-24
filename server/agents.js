@@ -1,9 +1,11 @@
 // Agent connections: authentication, message handling, RPC relay, liveness and alerts.
-import { timingSafeEqual, randomUUID } from 'node:crypto';
+import { createHmac, timingSafeEqual, randomUUID } from 'node:crypto';
 import { db, now, getHost, setHostJson } from './db.js';
 import { sha256 } from './auth.js';
 import { broadcast, toTerminal, endHostTerminals } from './ui.js';
-import { finishJob, appendJobOutput, failRunningJobs, maybeAutoUpdateAgent } from './actions.js';
+import { finishJob, appendJobOutput, failRunningJobs, maybeAutoUpdateAgent, rebootNeedChanged } from './actions.js';
+import { agentUrls } from './urls.js';
+import { recordMetrics } from './upkeep.js';
 import { notify } from './notify.js';
 
 const agents = new Map();      // hostId -> ws
@@ -93,6 +95,18 @@ export function handleAgentConnection(ws, hostId) {
   });
 }
 
+/** Tells agents every address of this hub, so they can switch when one stops working. */
+export function sendHubUrls(id) {
+  const urls = agentUrls();
+  for (const h of id ? [id] : agents.keys()) if (urls.length) sendToAgent(h, { type: 'hub_urls', urls });
+}
+
+/** Shows an agent that this really is its hub, before it sends its secret over plain http. */
+export function hubProof(hostId, nonce) {
+  const row = db.prepare('SELECT token_hash FROM hosts WHERE id = ?').get(hostId);
+  return row && createHmac('sha256', row.token_hash).update(nonce).digest('hex');
+}
+
 function touch(id) {
   db.prepare('UPDATE hosts SET last_seen = ? WHERE id = ?').run(now(), id);
 }
@@ -122,7 +136,7 @@ function onRpcRes(hostId, m) {
 function onHello(id, m) {
   const host = getHost(id);
   if (!host) return;
-  setHostJson(id, 'info', { ...(m.info || {}), agent_version: m.agent_version, agent_sha: m.agent_sha || null });
+  setHostJson(id, 'info', { ...(m.info || {}), hub: String(m.hub || '').slice(0, 200) || null, agent_version: m.agent_version, agent_sha: m.agent_sha || null });
   const state = { ...host.state };
   clearTimeout(offlineTimers.get(id));
   offlineTimers.delete(id);
@@ -136,6 +150,7 @@ function onHello(id, m) {
   delete state.powering_off;
   delete state.offline_alerted;
   setHostJson(id, 'state', state);
+  sendHubUrls(id);
   failRunningJobs(id, 'agent restarted');
   broadcast({ type: 'host_update', host: publicHost(getHost(id)) });
   setTimeout(() => { try { maybeAutoUpdateAgent(id); } catch { /* ignore */ } }, 1500).unref();
@@ -151,6 +166,29 @@ function onMetrics(id, metrics) {
   history.set(id, h);
   broadcast({ type: 'host_metrics', id, metrics });
   checkDisk(id, metrics);
+  checkLoad(id, h);
+  recordMetrics(id, metrics);
+}
+
+/** CPU and memory alerts look at the average of the last 10 minutes, so short peaks stay quiet. */
+function checkLoad(id, h) {
+  const recent = h.slice(-60);
+  if (recent.length < 60 || now() - recent[0].t > 15 * 60_000) return;
+  const host = getHost(id);
+  const state = { ...host.state };
+  for (const [key, label] of [['cpu', '🔥 CPU'], ['mem', '🧠 memory']]) {
+    const limit = host.policy[`alert_${key}_pct`];
+    const flag = `${key}_alerted`;
+    const avg = Math.round(recent.reduce((n, p) => n + (p[key] || 0), 0) / recent.length);
+    if (limit && avg >= limit && !state[flag]) {
+      state[flag] = true;
+      setHostJson(id, 'state', state);
+      notify(`${label} on **${host.name}** has been at ${avg}% for 10 minutes.`, { hostId: id, level: 'warn' });
+    } else if (state[flag] && avg < limit - 10) {
+      delete state[flag];
+      setHostJson(id, 'state', state);
+    }
+  }
 }
 
 function checkDisk(id, metrics) {
@@ -176,6 +214,7 @@ function onInventory(id, inv) {
   if (!host) return;
   const prev = host.inventory.updates?.length || 0;
   const prevFailed = new Set(host.inventory.failed_units || []);
+  const neededReboot = !!host.inventory.reboot_required;
   inv.checked_at = now();
   setHostJson(id, 'inventory', inv);
   const n = inv.updates?.length || 0;
@@ -183,6 +222,7 @@ function onInventory(id, inv) {
     const sec = inv.updates.filter((u) => u.security).length;
     notify(`📦 **${host.name}**: ${n} update(s) available${sec ? ` (${sec} security)` : ''}.`, { hostId: id });
   }
+  if (neededReboot !== !!inv.reboot_required) rebootNeedChanged(id, !!inv.reboot_required);
   const newFailed = (inv.failed_units || []).filter((u) => !prevFailed.has(u));
   if (newFailed.length) {
     notify(`⚠️ **${host.name}**: failed systemd unit(s): ${newFailed.map((u) => `\`${u}\``).join(', ')}.`, { hostId: id, level: 'warn' });

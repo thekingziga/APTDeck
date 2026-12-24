@@ -11,8 +11,8 @@ if (!user) {
   process.exitCode = 1;
 } else {
   const password = randomToken(12);
-  db.prepare('UPDATE users SET pass_hash = ? WHERE id = ?').run(hashPassword(password), user.id);
+  db.prepare('UPDATE users SET pass_hash = ?, totp_secret = NULL, totp_pending = NULL, recovery = NULL WHERE id = ?').run(hashPassword(password), user.id);
   db.prepare('DELETE FROM sessions WHERE user_id = ?').run(user.id);
-  console.log(`New password for ${user.username} (${user.role}): ${password}\nSign in and change it under Settings.`);
+  console.log(`New password for ${user.username} (${user.role}): ${password}\nTwo-factor login is off. Sign in, change the password under Settings and turn it on again.`);
 }
 closeDb();

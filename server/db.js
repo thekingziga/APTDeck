@@ -39,6 +39,27 @@ try { db.exec(`ALTER TABLE users ADD COLUMN role TEXT NOT NULL DEFAULT 'admin'`)
 try { db.exec(`ALTER TABLE hosts ADD COLUMN tags TEXT NOT NULL DEFAULT '[]'`); } catch { /* already added */ }
 
 export const now = () => Date.now();
+export const dbFile = file;
+
+db.exec(`
+CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS channels (
+  id INTEGER PRIMARY KEY, type TEXT NOT NULL, name TEXT NOT NULL, config TEXT NOT NULL, level TEXT NOT NULL DEFAULT 'all',
+  enabled INTEGER NOT NULL DEFAULT 1, last_ok INTEGER, last_error TEXT);
+CREATE TABLE IF NOT EXISTS metrics_history (
+  host_id TEXT NOT NULL REFERENCES hosts(id) ON DELETE CASCADE, t INTEGER NOT NULL, cpu REAL, mem REAL, disk REAL,
+  PRIMARY KEY (host_id, t)) WITHOUT ROWID;`);
+for (const col of ['users ADD COLUMN totp_secret TEXT', 'users ADD COLUMN totp_pending TEXT', 'users ADD COLUMN recovery TEXT',
+  'users ADD COLUMN totp_step INTEGER NOT NULL DEFAULT 0', 'approvals ADD COLUMN remind_at INTEGER']) {
+  try { db.exec(`ALTER TABLE ${col}`); } catch { /* already added */ }
+}
+
+export function getSetting(key) {
+  const row = db.prepare('SELECT value FROM settings WHERE key = ?').get(key);
+  return row ? JSON.parse(row.value) : undefined;
+}
+export const setSetting = (key, value) =>
+  db.prepare('INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value').run(key, JSON.stringify(value));
 
 export const DEFAULT_POLICY = {
   auto_update: false,            // run upgrades on schedule
@@ -64,6 +85,8 @@ export const DEFAULT_POLICY = {
   check_hours: 6,                // how often to refresh the available-updates list
   alert_offline: true,
   alert_disk_pct: 90,
+  alert_cpu_pct: 0,              // average of the last 10 minutes, 0 = off
+  alert_mem_pct: 95,
 };
 
 const parse = (s, fallback = {}) => {
@@ -111,14 +134,14 @@ export function closeDb() {
 }
 
 const AGENT_FILE = resolve(import.meta.dirname, '..', 'agent', 'aptdeck-agent.py');
-let cachedBundle = { mtimeMs: -1, version: '0.3.0', sha: '' };
+let cachedBundle = { mtimeMs: -1, version: '0.4.0', sha: '' };
 
 export function bundledAgent() {
   try {
     const st = statSync(AGENT_FILE);
     if (st.mtimeMs !== cachedBundle.mtimeMs) {
       const buf = readFileSync(AGENT_FILE);
-      const version = /^VERSION\s*=\s*"([^"]+)"/m.exec(buf.toString('utf8'))?.[1] || '0.3.0';
+      const version = /^VERSION\s*=\s*"([^"]+)"/m.exec(buf.toString('utf8'))?.[1] || '0.4.0';
       const sha = createHash('sha256').update(buf).digest('hex').slice(0, 12);
       cachedBundle = { mtimeMs: st.mtimeMs, version, sha };
     }

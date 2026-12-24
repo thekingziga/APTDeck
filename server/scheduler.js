@@ -1,7 +1,8 @@
 // Policy scheduler: auto-updates, scheduled/one-time/window reboots, update checks, and DB cleanup.
 import { db, listHosts, getHost, setHostJson, now } from './db.js';
 import { isOnline, publicHost } from './agents.js';
-import { startJob, refreshHost, maybeAutoUpdateAgent } from './actions.js';
+import { startJob, refreshHost, maybeAutoUpdateAgent, remindApprovals } from './actions.js';
+import { upkeepTick, prune } from './upkeep.js';
 import { notify } from './notify.js';
 import { broadcast } from './ui.js';
 import { recentCronSlot, hhmmToMinutes, inTimeWindow } from './cron.js';
@@ -109,8 +110,12 @@ export function tick(d = new Date()) {
     if (stateChanged) setHostJson(host.id, 'state', state);
   }
 
+  remindApprovals(t);
+  upkeepTick(d);
+
   if (t - lastPrune > 3600e3) {
     lastPrune = t;
+    prune(t);
     db.prepare('DELETE FROM sessions WHERE expires_at <= ?').run(t);
     db.prepare('DELETE FROM enroll_tokens WHERE expires_at <= ?').run(t);
   }

@@ -11,6 +11,9 @@ import { startDiscordBot, stopDiscordBot } from './discord.js';
 import { failOrphanedJobs } from './actions.js';
 import { closeDb } from './db.js';
 import { getAgentDeb } from './deb.js';
+import { blockedFromInternet } from './urls.js';
+import { syncTelegram, stopTelegram } from './channels.js';
+import { flushMetrics } from './upkeep.js';
 
 const root = resolve(import.meta.dirname, '..');
 const PORT = Number(process.env.PORT || 8080);
@@ -25,6 +28,7 @@ const EXTRA = {
   '/agent/uc-agent.py': 'agent/aptdeck-agent.py', // agents from before 0.3.0 update themselves from here
   '/vendor/xterm.js': 'node_modules/@xterm/xterm/lib/xterm.js',
   '/vendor/xterm.css': 'node_modules/@xterm/xterm/css/xterm.css',
+  '/vendor/qrcode.js': 'node_modules/qrcode-generator/dist/qrcode.js',
   '/vendor/addon-fit.js': 'node_modules/@xterm/addon-fit/lib/addon-fit.js',
 };
 const SECURITY_HEADERS = {
@@ -72,9 +76,14 @@ const server = createServer(async (req, res) => {
     res.writeHead(400, { 'Content-Type': 'application/json', ...SECURITY_HEADERS }).end(JSON.stringify({ error: 'bad request' }));
     return;
   }
+  if (blockedFromInternet(req, url.pathname)) {
+    res.writeHead(403, { 'Content-Type': 'text/plain; charset=utf-8', ...SECURITY_HEADERS }).end('This address is only for servers. Open the panel from your own network.');
+    return;
+  }
   if (!url.pathname.startsWith('/api/')) return serveStatic(req, res, url.pathname);
   try {
     const result = await handleApi(req, res, url);
+    if (Buffer.isBuffer(result)) { res.writeHead(200, { 'Content-Length': result.length, 'Cache-Control': 'no-store', ...SECURITY_HEADERS }).end(result); return; }
     res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store', ...SECURITY_HEADERS });
     res.end(JSON.stringify(result ?? {}));
   } catch (e) {
@@ -91,6 +100,7 @@ server.on('upgrade', (req, socket, head) => {
   try { ({ pathname } = new URL(req.url, 'http://x')); } catch { return socket.destroy(); }
   const reject = (code) => { socket.write(`HTTP/1.1 ${code} Unauthorized\r\n\r\n`); socket.destroy(); };
   try {
+    if (blockedFromInternet(req, pathname)) return reject(403);
     if (pathname === '/ws/agent') {
       const hostId = authenticateAgent(req);
       if (!hostId) return reject(401);
@@ -114,6 +124,7 @@ failOrphanedJobs();
 server.listen(PORT, HOST, () => console.log(`AptDeck hub on http://${HOST}:${PORT}`));
 startScheduler();
 startDiscordBot().catch((e) => console.error('Discord bot failed to start:', e.message));
+syncTelegram();
 
 let shuttingDown = false;
 function shutdown(sig) {
@@ -121,6 +132,8 @@ function shutdown(sig) {
   shuttingDown = true;
   console.log(`Received ${sig}, shutting down…`);
   stopDiscordBot();
+  stopTelegram();
+  try { flushMetrics(); } catch { /* shutting down anyway */ }
   for (const ws of wss.clients) ws.close(1001, 'hub shutting down');
   server.close(() => { closeDb(); process.exit(0); });
   setTimeout(() => { closeDb(); process.exit(0); }, 5000).unref();

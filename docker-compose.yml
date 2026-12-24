@@ -1,6 +1,8 @@
 # AptDeck hub.  Quick start:  cp .env.example .env && docker compose up -d
 # Build from local source:          docker compose up -d --build
 # With automatic HTTPS (Caddy):     set DOMAIN in .env, then  docker compose --profile https up -d
+# Reach it from the internet without open ports (docs/remote.md):
+#   docker compose --profile cloudflare up -d     or     docker compose --profile tailscale up -d
 # Auto-pull new hub releases:       docker compose --profile autoupdate up -d
 # Full guide: docs/hub.md
 services:
@@ -37,6 +39,29 @@ services:
       - caddy-data:/data
       - caddy-config:/config
 
+  cloudflared:
+    image: cloudflare/cloudflared:latest
+    profiles: [cloudflare]
+    restart: unless-stopped
+    depends_on: [hub]
+    command: tunnel --no-autoupdate run
+    environment:
+      TUNNEL_TOKEN: ${CLOUDFLARE_TUNNEL_TOKEN:-}
+
+  tailscale:
+    image: tailscale/tailscale:latest
+    profiles: [tailscale]
+    restart: unless-stopped
+    network_mode: service:hub
+    environment:
+      TS_AUTHKEY: ${TS_AUTHKEY:-}
+      TS_HOSTNAME: aptdeck
+      TS_STATE_DIR: /var/lib/tailscale
+      TS_SERVE_CONFIG: /config/funnel.json
+    volumes:
+      - tailscale-data:/var/lib/tailscale
+      - ./deploy/tailscale:/config:ro
+
   watchtower:
     image: ${WATCHTOWER_IMAGE:-nickfedor/watchtower:latest}
     profiles: [autoupdate]
@@ -50,3 +75,4 @@ volumes:
   hub-data:
   caddy-data:
   caddy-config:
+  tailscale-data:

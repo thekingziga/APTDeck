@@ -4,6 +4,25 @@
 > This is the single self-contained reference covering what the owner asked for, every architectural and implementation decision, the full file map, exact protocols, security invariants, history, open issues, and Windows/GitHub gotchas.
 > Also follow `AGENTS.md`: append a dated entry to the **Conversation log** in `CONTEXT.md` at the end of every session.
 
+> ## v0.4.0 (2026-12-24): messaging, questions, internet access, two-factor login
+> - **User asked for:** "all the features I would need, like a real thing", agents that connect from outside the local network,
+>   the top 30 messaging services, and a Discord bot that asks before a reboot.
+> - **`server/channels.js`:** 30 services as a table of `{ name, help, fields, send }`. To add one, add an entry. Secrets are never sent
+>   to the browser (`publicChannels`). Telegram buttons use long polling, so no public address is needed.
+> - **Questions:** `answersFor` / `answerApproval` in `server/actions.js` are shared by Discord, Telegram and the web (yes, tonight, later, no).
+>   `rebootNeedChanged` also asks when a server updated itself, and closes the question (`expired`) after the reboot.
+> - **Discord:** set up in Settings (`settings.discord` in the database wins over `DISCORD_*`). `/link CODE` allows a person. `/report` is new.
+> - **`server/urls.js`:** PUBLIC_URL is the local address; `settings.remote.url` is the internet one. `blockedFromInternet` lets only agent paths
+>   through there unless the panel is opened, and then sign-in needs two-factor login. Requests with `cf-ray` or `tailscale-funnel-request`
+>   count as internet unless their host is PUBLIC_URL. **Do not weaken this.**
+> - **Agent:** config has `hubs` (sent by the hub as `hub_urls`), tried in order, https first. With several addresses, a plain http hub must
+>   prove itself (`/api/agent/proof`, HMAC with the token hash) before the agent sends its secret.
+> - **Also:** `server/totp.js` (two-factor, recovery codes), `server/upkeep.js` (report, daily backups, 30-day history), CPU / memory alerts,
+>   `public/settings.js` (all settings pages), compose profiles `cloudflare` and `tailscale`, `docs/remote.md`, `docs/notifications.md`.
+> - **Tested for real:** 0.3.0 to 0.4.0 upgrade with data, agent moving between networks (Caddy as the internet side), ntfy, Gotify, email, every new page
+>   in a browser. **Only tested with fakes (needs accounts):** Discord with a real token, Telegram, the other services, Cloudflare and Tailscale tunnels.
+> - **Ideas left:** Prometheus export, saved commands, website / port checks, file manager, Discord roles per person.
+
 > ## v0.3.0 (2026-12-23): Update Center is now AptDeck
 > - **Same project, new name.** The local folder is still `PROJECT/Update_Center`. The app in
 >   `PROJECT/auto-updater_thing` (Next.js + Go) is a retired prototype: do not continue it.
@@ -42,11 +61,11 @@
 
 ---
 
-## 2. Current State & Repository Layout (`v0.3.0`)
+## 2. Current State & Repository Layout (`v0.4.0`)
 
 - **GitHub Repository:** `https://github.com/thekingziga/aptdeck` (branch `main`)
 - **Local Workspace:** `D:\Users\zigav\Documents\PROJECT\Update_Center` (replaced the old Next.js + Go prototype in Session 4; clean git repo tracking `origin/main`)
-- **Version:** `0.3.0` (in `package.json` and `agent/aptdeck-agent.py`; tag `v0.3.0`).
+- **Version:** `0.4.0` (in `package.json` and `agent/aptdeck-agent.py`; tag `v0.4.0`).
 - **Dependencies (`package.json`):** `@xterm/addon-fit` (`^0.11.0`), `@xterm/xterm` (`^6.0.0`), `discord.js` (`^14.27.0`), `ws` (`^8.22.0` — patched via `npm audit fix`, **0 vulnerabilities**). Uses built-in `node:sqlite`, `node:crypto`, `node:zlib`, `node:http`, `node:test`.
 
 ### Complete File Map
@@ -214,6 +233,7 @@ The agent runs as **root** on every managed server; Hub compromise = root everyw
 | **Session 6** (2026-12-06) | `1ad96e5` (`v0.2.2`) | User requested **Hub-only Docker** and native `.deb`/app agents. Removed `agent/Dockerfile`, `agent/docker-compose.yml`, `agent/docker-entrypoint.sh`, `docker_command`, and `AGENT_IMAGE`. Built pure-Node `.deb` generator (`server/deb.js`, `scripts/build-deb.js`, `agent/build-deb.sh`) served at `/agent/update-center-agent.deb`. Updated `agent/install.sh` to install `.deb` via `dpkg -i` on Debian/Ubuntu/RPi OS and purge on `--uninstall`. Updated Add Host UI with native installer, direct `.deb` install snippet, and **⬇ Download .deb** button. Updated docs & tests. |
 | **Session 7** (2026-12-20) | *(this commit)* | Created `ALL.md` standalone full-context handoff document and updated `CONTEXT.md`. |
 | **Session 8** (2026-12-23) | tag `v0.3.0` | Renamed to **AptDeck**, team roles, audit log, password recovery, old-agent migration, fixed workflows. See the note at the top. |
+| **Session 9** (2026-12-24) | tag `v0.4.0` | 30 messaging services, reboot questions with buttons, internet access for agents, two-factor login, history, reports, backups. See the note at the top. |
 
 ---
 
@@ -249,9 +269,7 @@ python -m unittest discover -s test -v
 All checks pass as of `v0.2.2` (`1ad96e5`): 3/3 hub tests, 17/17 Python agent tests, 0 npm vulnerabilities, `.deb` builds cleanly (`15136` bytes).
 
 ### 5.5 Remaining Roadmap Ideas
-- TOTP 2FA login.
-- Long-term metrics history (SQLite persistence beyond 1h in-memory ring buffer) & Prometheus `/metrics` export.
-- Additional notification channels (Telegram, ntfy, e-mail).
+- Prometheus `/metrics` export.
 - Discord `/run` command (strictly gated) and/or service/docker slash commands.
 - `.deb` GPG signing or apt repository hosting if desired.
 - Fix the minor `CONTEXT.md` log date/format conventions if continuing past Session 7.

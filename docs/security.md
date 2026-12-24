@@ -19,6 +19,8 @@ Treat the hub like the keys to all your servers.
 | Passwords | scrypt with a random salt; constant-time comparison |
 | Sessions | random 256-bit token, stored only as SHA-256; cookie `HttpOnly`, `SameSite=Strict`, `Secure` on HTTPS; 7-day lifetime |
 | Brute force | 10 failed logins per IP → 15 minute lock |
+| Two-factor login | optional time-based codes, each accepted once, plus 8 single-use recovery codes; required for signing in through the internet address |
+| Internet address | serves only agents unless an admin opens the panel there; tunnel traffic is recognised even before an address is saved |
 | CSRF | state-changing API calls require `Content-Type: application/json` + SameSite cookies |
 | WebSocket hijacking | browser socket checks that `Origin` matches the host |
 | Browser hardening | strict Content-Security-Policy, `X-Frame-Options: DENY`, `nosniff`, no referrer |
@@ -30,7 +32,7 @@ Treat the hub like the keys to all your servers.
 | Audit | every sign-in, job, terminal session, approval, policy change and team change is logged with who did it |
 
 ## Known limits
-- No two-factor login yet (on the roadmap).
+- Messaging tokens are stored unencrypted in the hub's database and its backups.
 - The hub stores job output (may contain package names / command output) in its database.
 - If the hub is compromised, all agents can be controlled. That is inherent to the design.
 

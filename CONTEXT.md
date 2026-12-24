@@ -247,3 +247,12 @@ Discord `/run` (gated), agent self-update.
 - User wants: public image on Docker Hub, code on GitHub, no passwords or private server details in either.
 - Fixed both GitHub workflows and retook the README screenshots.
 - Next: try the installer and a reboot on a real machine; two-factor login.
+
+### 2026-12-24 — Session 9 (v0.4.0 — messaging, questions, internet access)
+- User asked for all the features a real product needs, agents that connect from outside the local network, the top 30 messaging
+  services, and a Discord bot that asks whether to reboot. They like the agent-based remote control.
+- Built: 30 messaging services, Discord bot setup in the browser with `/link`, questions with four answers in Discord, Telegram and the
+  web, a second (internet) address that serves only agents by default, two-factor login, 30-day history, CPU / memory alerts,
+  summary reports, daily backups. Details at the top of `ALL.md`.
+- Decision: the internet address does not show the panel by default, because the panel means root on every server.
+- Next: the user connects a Discord bot and picks a tunnel (Cloudflare with a domain, Tailscale without). Try both for real.

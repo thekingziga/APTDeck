@@ -153,7 +153,8 @@ All settings are environment variables (in `.env` for Compose / Node, or `-e` fo
 | `PUBLIC_URL` | taken from the browser request | URL agents use to reach the hub; appears in the install commands. **Set it.** |
 | `PORT` | `8080` | Port inside the container / process |
 | `HOST` | `0.0.0.0` | Listen address (Node install: `127.0.0.1` behind Caddy) |
-| `TRUST_PROXY` | off | `1` when behind Caddy/nginx — trusts `X-Forwarded-For/Proto` |
+| `TRUST_PROXY` | off | `1` behind Caddy, nginx or Tailscale, `cloudflare` behind a Cloudflare Tunnel: finds the visitor's real address for the login limit |
+| `CLOUDFLARE_TUNNEL_TOKEN`, `TS_AUTHKEY` *(Compose only)* | – | Tunnels ([remote.md](remote.md)) |
 | `TZ` | UTC in Docker | Time zone for auto-update schedules, e.g. `Europe/Ljubljana` |
 | `DB_PATH` | `/data/hub.db` (Docker) | SQLite database file |
 | `AUTO_UPDATE_AGENTS` | `1` (enabled) | Push-update connected agents automatically when the hub's `aptdeck-agent.py` changes (`0` disables globally) |

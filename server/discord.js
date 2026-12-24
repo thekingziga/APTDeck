@@ -1,32 +1,45 @@
 // Discord integration: notifications (bot channel or webhook) and a slash-command bot.
 import {
   Client, GatewayIntentBits, REST, Routes, SlashCommandBuilder,
-  ActionRowBuilder, ButtonBuilder, ButtonStyle, MessageFlags,
+  ActionRowBuilder, ButtonBuilder, ButtonStyle, MessageFlags, ChannelType,
 } from 'discord.js';
-import { listHosts, findHostByName, now, bundledAgent, isAgentOutdated } from './db.js';
+import { randomInt } from 'node:crypto';
+import { listHosts, findHostByName, now, bundledAgent, isAgentOutdated, getSetting, setSetting, logEvent } from './db.js';
+import { panelUrl } from './urls.js';
+import { reportText } from './upkeep.js';
+import { broadcast } from './ui.js';
 import { publicHost, isOnline } from './agents.js';
 import {
-  startJob, refreshHost, requestApproval, decideApproval, pendingApprovals,
+  startJob, refreshHost, requestApproval, answerApproval, answersFor, pendingApprovals,
   scheduleOneTimeReboot, cancelScheduledReboot,
 } from './actions.js';
 
-const { DISCORD_TOKEN, DISCORD_CHANNEL_ID, DISCORD_GUILD_ID, DISCORD_WEBHOOK_URL, PUBLIC_URL } = process.env;
-const allowed = new Set((process.env.DISCORD_ALLOWED_USERS || '').split(',').map((s) => s.trim()).filter(Boolean));
+// Settings saved in the web page win over the DISCORD_* environment variables.
+const env = process.env;
+export function discordConfig() {
+  const s = getSetting('discord') || {};
+  const fromEnv = (env.DISCORD_ALLOWED_USERS || '').split(',').map((x) => x.trim()).filter(Boolean).map((id) => ({ id, name: id, env: true }));
+  const people = [...(s.allowed || []), ...fromEnv.filter((e) => !s.allowed?.some((p) => p.id === e.id))];
+  return { token: s.token || env.DISCORD_TOKEN || '', channel_id: s.channel_id || env.DISCORD_CHANNEL_ID || '', people, from_env: !s.token && !!env.DISCORD_TOKEN };
+}
+export const saveDiscord = (patch) => setSetting('discord', { ...getSetting('discord'), ...patch });
+const isAllowed = (id) => discordConfig().people.some((p) => p.id === id);
+
 let client = null;
 let channel = null;
+let status = { state: 'off', error: null };
 
-const approvalButtons = (a) => [new ActionRowBuilder().addComponents(
-  new ButtonBuilder().setCustomId(`approval:${a.id}:yes`).setLabel(`Approve ${a.kind}`).setStyle(ButtonStyle.Success),
-  new ButtonBuilder().setCustomId(`approval:${a.id}:no`).setLabel('Deny').setStyle(ButtonStyle.Danger),
-)];
+const STYLES = { yes: ButtonStyle.Success, no: ButtonStyle.Danger };
+const approvalButtons = (a) => [new ActionRowBuilder().addComponents(answersFor(a).map((b) =>
+  new ButtonBuilder().setCustomId(`approval:${a.id}:${b.id}`).setLabel(b.label).setStyle(STYLES[b.style] || ButtonStyle.Secondary)))];
 
 export async function sendDiscord(text, approval = null) {
   if (channel) {
-    const mention = approval ? [...allowed].map((id) => `<@${id}> `).join('') : '';
+    const mention = approval ? discordConfig().people.map((p) => `<@${p.id}> `).join('') : '';
     await channel.send({ content: (mention + text).slice(0, 2000), components: approval ? approvalButtons(approval) : [] });
-  } else if (DISCORD_WEBHOOK_URL) {
-    const extra = approval && PUBLIC_URL ? `\nApprove in the dashboard: ${PUBLIC_URL.replace(/\/$/, '')}/#/approvals` : '';
-    const r = await fetch(DISCORD_WEBHOOK_URL, {
+  } else if (env.DISCORD_WEBHOOK_URL) {
+    const extra = approval && panelUrl() ? `\nApprove in the dashboard: ${panelUrl()}/#/approvals` : '';
+    const r = await fetch(env.DISCORD_WEBHOOK_URL, {
       method: 'POST', headers: { 'content-type': 'application/json' },
       body: JSON.stringify({ content: (text + extra).slice(0, 2000), allowed_mentions: { parse: [] } }),
     });
@@ -61,6 +74,9 @@ const commands = [
   new SlashCommandBuilder().setName('update-agent').setDescription('Self-update the AptDeck agent on a host or all hosts')
     .addStringOption((o) => o.setName('host').setDescription('Host name or "all"').setRequired(true).setAutocomplete(true))
     .addBooleanOption((o) => o.setName('force').setDescription('Re-sync even if already up to date')),
+  new SlashCommandBuilder().setName('report').setDescription('Short summary of all servers'),
+  new SlashCommandBuilder().setName('link').setDescription('Allow yourself to manage servers, with the code from AptDeck settings')
+    .addStringOption((o) => o.setName('code').setDescription('Code from Settings, Discord bot').setRequired(true)),
   new SlashCommandBuilder().setName('approvals').setDescription('Show pending approvals'),
 ];
 
@@ -71,6 +87,7 @@ async function onCommand(i) {
     const hosts = listHosts().map(publicHost);
     return reply(hosts.length ? hosts.map(hostLine).join('\n') : 'No hosts yet.');
   }
+  if (i.commandName === 'report') return reply(reportText());
   if (i.commandName === 'approvals') {
     const list = pendingApprovals();
     if (!list.length) return reply('No pending approvals.');
@@ -138,54 +155,101 @@ async function onCommand(i) {
 
 async function onButton(i) {
   const [, id, answer] = i.customId.split(':');
-  const a = decideApproval(Number(id), answer === 'yes', `discord:${i.user.username}`);
-  const suffix = `\n${a.status === 'approved' ? '✅ Approved' : '🚫 Denied'} by ${i.user.username}`;
-  await i.update({ content: (i.message.content.slice(0, 2000 - suffix.length) + suffix), components: [] });
+  const suffix = `\n${answerApproval(Number(id), answer, `discord:${i.user.username}`)}`;
+  await i.update({ content: i.message.content.slice(0, 2000 - suffix.length) + suffix, components: [] });
+}
+
+// --- linking a Discord account with a code, so nobody has to look up user IDs ---------------------
+let pairing = null; // { code, until, tries }
+export function newPairingCode() {
+  const code = Array.from({ length: 8 }, () => 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789'[randomInt(32)]).join('');
+  pairing = { code, until: now() + 10 * 60_000, tries: 0 };
+  return code;
+}
+async function onLink(i) {
+  const code = i.options.getString('code').trim().toUpperCase();
+  const reply = (content) => i.reply({ content, flags: MessageFlags.Ephemeral });
+  if (!pairing || pairing.until < now() || ++pairing.tries > 5) { pairing = null; return reply('No valid code. Make a new one in AptDeck: Settings, Discord bot.'); }
+  if (code !== pairing.code) return reply('Wrong code.');
+  pairing = null;
+  const saved = (getSetting('discord')?.allowed || []).filter((p) => p.id !== i.user.id);
+  saveDiscord({ allowed: [...saved, { id: i.user.id, name: i.user.username }] });
+  broadcast({ type: 'event', event: logEvent(null, 'warn', `🤖 Discord user ${i.user.username} can now manage servers.`) });
+  broadcast({ type: 'discord_changed' });
+  return reply('✅ Done. You can use the commands and buttons now.');
+}
+
+export async function onInteraction(i) {
+  try {
+    if (i.isChatInputCommand() && i.commandName === 'link') return await onLink(i);
+    if (!isAllowed(i.user.id)) {
+      if (i.isAutocomplete()) await i.respond([]);
+      else if (i.isRepliable()) await i.reply({ content: 'You are not allowed to manage servers. An AptDeck admin can give you a code for /link.', flags: MessageFlags.Ephemeral });
+      return;
+    }
+    if (i.isAutocomplete()) {
+      const q = String(i.options.getFocused()).toLowerCase();
+      const opts = listHosts().filter((h) => h.name.toLowerCase().includes(q)).slice(0, 24)
+        .map((h) => ({ name: h.name, value: h.name }));
+      if (i.commandName === 'update-agent' && 'all'.includes(q)) opts.unshift({ name: 'all (every online host)', value: 'all' });
+      return await i.respond(opts);
+    }
+    if (i.isChatInputCommand()) await onCommand(i);
+    else if (i.isButton() && i.customId.startsWith('approval:')) await onButton(i);
+  } catch (e) {
+    if (i.isRepliable() && !i.replied && !i.deferred) await i.reply({ content: `⚠️ ${e.message}`, flags: MessageFlags.Ephemeral }).catch(() => {});
+  }
 }
 
 export async function startDiscordBot() {
-  if (!DISCORD_TOKEN) {
-    console.log(DISCORD_WEBHOOK_URL ? 'Discord: webhook notifications only' : 'Discord: disabled');
+  stopDiscordBot();
+  const cfg = discordConfig();
+  if (!cfg.token) {
+    console.log(env.DISCORD_WEBHOOK_URL ? 'Discord: webhook notifications only' : 'Discord: disabled');
     return;
   }
-  if (!allowed.size) console.warn('Discord: DISCORD_ALLOWED_USERS is empty — nobody can run bot commands');
-  client = new Client({ intents: [GatewayIntentBits.Guilds] });
-  client.once('clientReady', async (c) => {
+  status = { state: 'connecting', error: null };
+  const c = client = new Client({ intents: [GatewayIntentBits.Guilds] });
+  const rest = new REST().setToken(cfg.token);
+  const body = commands.map((cmd) => cmd.toJSON());
+  const fail = (what) => (e) => { console.error(`Discord: ${what}:`, e.message); if (client === c) status.error = `${what}: ${e.message}`; };
+  // Commands go to each server, where they show up at once, instead of the slow global list.
+  const register = (guildId) => rest.put(Routes.applicationGuildCommands(c.user.id, guildId), { body }).catch(fail('cannot add commands'));
+  c.on('error', fail('connection problem'));
+  c.on('guildCreate', (g) => { register(g.id); broadcast({ type: 'discord_changed' }); });
+  c.on('interactionCreate', onInteraction);
+  c.once('clientReady', async () => {
+    if (client !== c) return;
     console.log(`Discord: logged in as ${c.user.tag}`);
-    const rest = new REST().setToken(DISCORD_TOKEN);
-    const body = commands.map((cmd) => cmd.toJSON());
-    await rest.put(DISCORD_GUILD_ID ? Routes.applicationGuildCommands(c.user.id, DISCORD_GUILD_ID)
-      : Routes.applicationCommands(c.user.id), { body });
-    if (DISCORD_CHANNEL_ID) channel = await c.channels.fetch(DISCORD_CHANNEL_ID).catch((e) => {
-      console.error('Discord: cannot open channel', DISCORD_CHANNEL_ID, e.message); return null;
-    });
+    status = { state: 'online', error: null };
+    if (cfg.channel_id) channel = await c.channels.fetch(cfg.channel_id).catch((e) => { fail('cannot open the channel')(e); return null; });
+    await rest.put(Routes.applicationCommands(c.user.id), { body: [] }).catch(fail('cannot clear old commands'));
+    for (const id of c.guilds.cache.keys()) await register(id);
+    broadcast({ type: 'discord_changed' });
   });
-  client.on('interactionCreate', async (i) => {
-    try {
-      if (i.isAutocomplete()) {
-        const q = String(i.options.getFocused()).toLowerCase();
-        const opts = listHosts().filter((h) => h.name.toLowerCase().includes(q)).slice(0, 24)
-          .map((h) => ({ name: h.name, value: h.name }));
-        if (i.commandName === 'update-agent' && 'all'.includes(q)) opts.unshift({ name: 'all (every online host)', value: 'all' });
-        return await i.respond(opts);
-      }
-      if (!allowed.has(i.user.id)) {
-        if (i.isRepliable()) await i.reply({ content: 'You are not allowed to manage hosts.', flags: MessageFlags.Ephemeral });
-        return;
-      }
-      if (i.isChatInputCommand()) await onCommand(i);
-      else if (i.isButton() && i.customId.startsWith('approval:')) await onButton(i);
-    } catch (e) {
-      if (i.isRepliable() && !i.replied && !i.deferred) await i.reply({ content: `⚠️ ${e.message}`, flags: MessageFlags.Ephemeral }).catch(() => {});
-    }
-  });
-  await client.login(DISCORD_TOKEN);
+  try { await c.login(cfg.token); } catch (e) {
+    if (client === c) { status = { state: 'error', error: e.code === 'TokenInvalid' ? 'Discord does not accept this token' : e.message }; client = null; }
+    c.destroy();
+    throw e;
+  }
+}
+
+/** Everything the settings page shows. The token itself is never included. */
+export function discordStatus() {
+  const cfg = discordConfig();
+  const on = status.state === 'online' && client?.user;
+  return {
+    ...status, has_token: !!cfg.token, from_env: cfg.from_env, channel_id: cfg.channel_id, people: cfg.people,
+    name: on ? client.user.tag : null,
+    invite: on ? `https://discord.com/oauth2/authorize?client_id=${client.user.id}&scope=bot+applications.commands&permissions=3072` : null,
+    servers: on ? client.guilds.cache.map((g) => ({ name: g.name,
+      channels: g.channels.cache.filter((x) => x.type === ChannelType.GuildText).map((x) => ({ id: x.id, name: x.name })) })) : [],
+  };
 }
 
 export function stopDiscordBot() {
-  if (client) {
-    client.destroy();
-    client = null;
-    channel = null;
-  }
+  client?.destroy();
+  client = null;
+  channel = null;
+  status = { state: 'off', error: null };
 }

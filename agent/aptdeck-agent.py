@@ -14,11 +14,11 @@ Usage:
   aptdeck-agent status
   aptdeck-agent version
 """
-import base64, codecs, fcntl, hashlib, json, os, platform, pty, pwd, queue, re, shutil
+import base64, codecs, fcntl, hashlib, hmac, json, os, platform, pty, pwd, queue, re, shutil
 import signal, socket, ssl, struct, subprocess, sys, termios, threading, time
 import urllib.error, urllib.parse, urllib.request
 
-VERSION = "0.3.0"
+VERSION = "0.4.0"
 CONFIG = os.environ.get("APTDECK_CONFIG", "/etc/aptdeck/agent.json")
 OLD_CONFIG = "/etc/update-center/agent.json"  # AptDeck was called Update Center before 0.3.0
 if "APTDECK_CONFIG" not in os.environ and not os.path.exists(CONFIG) and os.path.exists(OLD_CONFIG):
@@ -76,10 +76,10 @@ class WebSocket:
     """Minimal RFC 6455 client: text frames, ping/pong, fragmentation."""
     GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
 
-    def __init__(self, url, headers):
+    def __init__(self, url, headers, timeout=30):
         u = urllib.parse.urlsplit(url)
         port = u.port or (443 if u.scheme == "wss" else 80)
-        sock = socket.create_connection((u.hostname, port), timeout=30)
+        sock = socket.create_connection((u.hostname, port), timeout=timeout)
         try:
             if u.scheme == "wss":
                 sock = ssl.create_default_context().wrap_socket(sock, server_hostname=u.hostname)
@@ -182,6 +182,7 @@ class WebSocket:
 class Link:
     """The current hub connection (None while disconnected). Sends are dropped when offline."""
     ws = None
+    hub = None  # address it uses
 
     def send(self, obj):
         ws = self.ws
@@ -861,12 +862,12 @@ def download_and_stage_agent(hub_url):
 
 
 def job_agent_update(job_id):
-    cfg = load_config()
-    url = cfg["hub"].rstrip("/") + "/agent/aptdeck-agent.py"
+    hub = LINK.hub or load_config()["hub"]
+    url = hub.rstrip("/") + "/agent/aptdeck-agent.py"
     cur_sha = agent_sha()
     LINK.send({"type": "job_output", "job_id": job_id, "data": "Downloading %s (current v%s %s)…\n" % (url, VERSION, cur_sha)})
     try:
-        changed, new_ver, new_sha = download_and_stage_agent(cfg["hub"])
+        changed, new_ver, new_sha = download_and_stage_agent(hub)
         msg = "Updated agent (%s/%s -> %s/%s). Restarting…\n" % (VERSION, cur_sha, new_ver, new_sha) if changed \
             else "Re-synced agent (v%s %s). Restarting…\n" % (new_ver, new_sha)
         LINK.send({"type": "job_output", "job_id": job_id, "data": msg})
@@ -1218,6 +1219,8 @@ def handle(m):
         term_resize(m.get("sid"), int(m.get("cols", 0)), int(m.get("rows", 0)))
     elif t == "term_close":
         term_close(m.get("sid"))
+    elif t == "hub_urls":
+        save_hub_urls(m.get("urls"))
 
 
 def load_config():
@@ -1225,44 +1228,115 @@ def load_config():
         return json.load(f)
 
 
-def run():
+def write_config(cfg):
+    tmp = CONFIG + ".new"
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w") as f:
+        json.dump(cfg, f)
+    os.replace(tmp, CONFIG)
+
+
+# The hub can have several addresses, for example one at home and one on the internet.
+def save_hub_urls(urls):
+    urls = [u.rstrip("/") for u in urls or [] if isinstance(u, str) and re.match(r"^https?://[^\s/]+", u)][:5]
     cfg = load_config()
-    url = re.sub(r"^http", "ws", cfg["hub"].rstrip("/")) + "/ws/agent"
-    if url.startswith("ws://"):
-        log("WARNING: hub URL is not HTTPS — traffic (incl. terminal) is unencrypted")
-    headers = {"Authorization": "Bearer %s:%s" % (cfg["host_id"], cfg["secret"]),
-               "User-Agent": "aptdeck-agent/" + VERSION}
+    if urls and urls != cfg.get("hubs"):
+        cfg["hubs"] = urls
+        write_config(cfg)
+        log("hub addresses:", ", ".join(urls))
+
+
+def hub_addresses(cfg):
+    out = []
+    for u in (cfg.get("hubs") or []) + [cfg["hub"]]:
+        if u.rstrip("/") not in out:
+            out.append(u.rstrip("/"))
+    return out
+
+
+def is_our_hub(hub, cfg):
+    """Plain http has no certificate, and a home address can belong to somebody else on another
+    network. So with several addresses the other side must first prove it knows our secret."""
+    if hub.startswith("https://") or len(hub_addresses(cfg)) == 1:
+        return True
+    nonce = base64.b16encode(os.urandom(16)).decode().lower()
+    with urllib.request.urlopen("%s/api/agent/proof?host=%s&nonce=%s" % (hub, cfg["host_id"], nonce), timeout=8) as r:
+        proof = str(json.loads(r.read(4096).decode()).get("proof"))
+    key = hashlib.sha256(cfg["secret"].encode()).hexdigest().encode()
+    return hmac.compare_digest(proof.encode(), hmac.new(key, nonce.encode(), hashlib.sha256).hexdigest().encode())
+
+
+def find_hub(cfg):
+    """First address that answers and is really our hub."""
+    for hub in hub_addresses(cfg):
+        try:
+            if is_our_hub(hub, cfg):
+                urllib.request.urlopen(hub + "/agent/aptdeck-agent.py", timeout=8).close()
+                return hub
+        except Exception as e:
+            log("%s: %s" % (hub, e))
+    sys.exit("error: cannot reach the hub")
+
+
+def session(hub, cfg, timeout):
+    """One connection to one hub address. Returns False if it never connected."""
+    ws = None
+    connected = False
+    try:
+        if not is_our_hub(hub, cfg):
+            log("%s is not our hub, skipping it" % hub)
+            return False
+        ws = WebSocket(re.sub(r"^http", "ws", hub) + "/ws/agent", {
+            "Authorization": "Bearer %s:%s" % (cfg["host_id"], cfg["secret"]), "User-Agent": "aptdeck-agent/" + VERSION}, timeout)
+        log("connected to", hub)
+        connected = True
+        LINK.ws, LINK.hub = ws, hub
+        ws.send({"type": "hello", "agent_version": VERSION, "agent_sha": agent_sha(), "hub": hub, "info": system_info()})
+        PKG_QUEUE.put({"type": "refresh"})
+        while True:
+            msg = json.loads(ws.recv())
+            try:
+                handle(msg)
+            except Exception as e:  # a bad message must not drop the connection
+                log("error handling %s: %s" % (msg.get("type"), e))
+    except PermissionError:
+        raise
+    except Exception as e:
+        log("%s: %s" % (hub, e))
+    finally:
+        LINK.ws = None
+        if ws is not None:
+            ws.close()
+        for sid in list(TERMINALS):
+            term_close(sid)
+    return connected
+
+
+def run():
+    for hub in hub_addresses(load_config()):
+        if hub.startswith("http://"):
+            log("WARNING: %s is not HTTPS — traffic (incl. terminal) is unencrypted" % hub)
     for target in (pkg_worker, metrics_loop):
         bg(target)
     delay = 5
     while True:
-        ws = None
-        try:
-            ws = WebSocket(url, headers)
-            log("connected to", cfg["hub"])
-            delay = 5
-            LINK.ws = ws
-            ws.send({"type": "hello", "agent_version": VERSION, "agent_sha": agent_sha(), "info": system_info()})
-            PKG_QUEUE.put({"type": "refresh"})
-            while True:
-                msg = json.loads(ws.recv())
-                try:
-                    handle(msg)
-                except Exception as e:  # a bad message must not drop the connection
-                    log("error handling %s: %s" % (msg.get("type"), e))
-        except PermissionError as e:
-            log("hub rejected credentials (%s) — host removed? retrying in 5 min" % e)
-            delay = 300
-        except Exception as e:
-            log("connection lost:", e)
-        finally:
-            LINK.ws = None
-            if ws is not None:
-                ws.close()
-        for sid in list(TERMINALS):
-            term_close(sid)
+        cfg = load_config()
+        hubs = hub_addresses(cfg)
+        rejected = 0
+        for hub in hubs:
+            try:
+                if session(hub, cfg, 30 if len(hubs) == 1 else 10):
+                    delay = 5
+                    break
+            except PermissionError as e:
+                log("hub rejected credentials (%s)" % e)
+                rejected += 1
+        if rejected == len(hubs):
+            log("host removed? retrying in 5 min")
+            time.sleep(300)
+            continue
         time.sleep(delay)
-        delay = min(delay * 2, 60) if delay < 300 else 300
+        delay = min(delay * 2, 60)
 
 
 def enroll(hub, token):
@@ -1286,7 +1360,7 @@ def cli_update(force=False):
         sys.exit("error: run as root (sudo aptdeck-agent update)")
     cfg = load_config()
     cur_sha = agent_sha()
-    changed, new_ver, new_sha = download_and_stage_agent(cfg["hub"])
+    changed, new_ver, new_sha = download_and_stage_agent(find_hub(cfg))
     if not changed and not force:
         print("Already up to date: v%s (%s)" % (new_ver, new_sha))
         return

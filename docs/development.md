@@ -54,8 +54,8 @@ Multi-arch build and push to Docker Hub:
 
 ```bash
 # bump "version" in package.json and VERSION in agent/aptdeck-agent.py
-git commit -am "Release 0.3.0"
-git tag v0.3.0
+git commit -am "Release 0.4.0"
+git tag v0.4.0
 git push && git push --tags
 ```
 

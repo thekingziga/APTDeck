@@ -1,6 +1,6 @@
 {
   "name": "aptdeck",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "private": true,
   "description": "Self-hosted Linux fleet manager: web terminal, updates, reboots, policies, Discord bot",
   "type": "module",
@@ -9,13 +9,15 @@
   },
   "scripts": {
     "start": "node --env-file-if-exists=.env server/index.js",
-    "test": "node --test test/hub.test.js",
+    "test": "node --test \"test/*.test.js\"",
     "build:deb": "node scripts/build-deb.js"
   },
   "dependencies": {
     "@xterm/addon-fit": "^0.11.0",
     "@xterm/xterm": "^6.0.0",
     "discord.js": "^14.27.0",
+    "nodemailer": "^11.1.0",
+    "qrcode-generator": "^2.0.4",
     "ws": "^8.22.0"
   },
   "license": "MIT",

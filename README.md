@@ -30,7 +30,10 @@ web page — and from Discord:
 - ⚙️ **Linux & Docker controls** — manage systemd/OpenRC services (start/stop/restart/enable + `journalctl` logs), Docker containers (start/stop/restart/pull/remove/prune + logs), processes (sort by CPU/RAM + kill), and automatic or one-click agent self-updates.
 - 👥 **Team accounts** — viewer, operator and admin roles, with an activity log of who did what.
 - 🔔 **Alerts** — host offline / back online, disk almost full, new updates, failed upgrades, failed systemd units.
-- 🤖 **Discord bot** — `/hosts`, `/status`, `/check`, `/update`, `/reboot`, `/schedule-reboot`, `/poweroff`, `/update-agent`, `/approvals`.
+- 💬 **30 messaging services** — Telegram, WhatsApp, email, Slack, Teams, ntfy, Signal, SMS and more ([list](docs/notifications.md)).
+- 🌍 **Servers anywhere** — over a free tunnel, without opening ports; the panel itself can stay private ([guide](docs/remote.md)).
+- 🔐 **Two-factor login**, 📈 30 days of history, 📋 daily or weekly reports and 💾 automatic backups.
+- 🤖 **Discord bot** — set up in the browser, asks before rebooting (now / tonight / tomorrow / no): `/hosts`, `/status`, `/check`, `/update`, `/reboot`, `/schedule-reboot`, `/poweroff`, `/update-agent`, `/approvals`.
 - 🐧 **Any distro & init** — apt (Debian, Ubuntu, Raspberry Pi OS), dnf/yum, pacman, zypper, apk; systemd, OpenRC, or cron.
 - 🔒 **No open ports on your servers** — agents connect *out* to the hub; works behind NAT/home routers.
 
@@ -83,6 +86,8 @@ sudo systemctl enable --now aptdeck-agent
 | 📘 [Installing the hub](docs/hub.md) | Docker Compose, automatic HTTPS with Caddy, `docker run`, Node.js + systemd, backup, updating |
 | 🐧 [Installing the agent](docs/agent.md) | Native `.deb` package & universal installer, supported distros, auto-updates, uninstalling |
 | 🤖 [Discord setup](docs/discord.md) | Webhook in 1 minute, or the full bot with commands and approval buttons |
+| 💬 [Notifications](docs/notifications.md) | 30 messaging services and reboot questions |
+| 🌍 [Servers outside your network](docs/remote.md) | Cloudflare Tunnel, Tailscale Funnel |
 | 🧭 [Using AptDeck](docs/usage.md) | Dashboard, terminal, jobs, policies, approvals |
 | 🔒 [Security](docs/security.md) | How it's protected and a hardening checklist |
 | 🛠️ [Development](docs/development.md) | Project layout, local testing, building multi-arch images, releases |
@@ -103,12 +108,14 @@ commands to your own user ID. Details: [docs/security.md](docs/security.md).
 
 ## Roadmap
 - [x] Team accounts with roles (viewer, operator, admin) and an audit log
-- [ ] TOTP two-factor login
+- [x] Two-factor login
+- [x] 30 messaging services, reboot questions in Discord and Telegram
+- [x] Servers outside your network through Cloudflare Tunnel or Tailscale Funnel
+- [x] 30 days of history, summary reports, daily backups
 - [x] Reboot maintenance windows & recurring/one-time scheduled reboots
 - [x] Agent self-update from the hub, host groups/tags, fleet bulk actions
 - [x] Service manager UI (systemd/OpenRC), unit log viewer, Docker & process controls
-- [ ] Long-term metrics history, Prometheus export
-- [ ] Telegram / ntfy / e-mail notifications
+- [ ] Prometheus export
 
 ## License
 [MIT](LICENSE)

@@ -1,14 +1,19 @@
 // REST API. All /api routes except setup/login/agent-enroll require a session.
 import { randomUUID } from 'node:crypto';
-import { db, now, getHost, listHosts, setHostJson, jobRow, logEvent, DEFAULT_POLICY, bundledAgent } from './db.js';
+import { db, now, setSetting, getHost, listHosts, setHostJson, jobRow, logEvent, DEFAULT_POLICY, bundledAgent } from './db.js';
 import * as auth from './auth.js';
-import { publicHost, metricsHistory, disconnectAgent, rpcAgent } from './agents.js';
+import { publicHost, metricsHistory, disconnectAgent, rpcAgent, hubProof, sendHubUrls } from './agents.js';
 import {
-  startJob, refreshHost, decideApproval, pendingApprovals, clearCompletedJobs,
+  startJob, refreshHost, answerApproval, approvalRow, answersFor, pendingApprovals, clearCompletedJobs,
   scheduleOneTimeReboot, cancelScheduledReboot, JOB_KINDS,
 } from './actions.js';
 import { broadcast, disconnectUser } from './ui.js';
 import { isValidCron } from './cron.js';
+import { agentUrls, clientIp, instanceId, isHttps, localUrl, remote, viaInternet } from './urls.js';
+import * as totp from './totp.js';
+import { SERVICES, LEVELS, publicChannels, getChannel, cleanConfig, message, sendTo, syncTelegram, telegramChats } from './channels.js';
+import { discordStatus, newPairingCode, saveDiscord, sendDiscord, startDiscordBot, discordConfig } from './discord.js';
+import { RANGES, freshBackup, listBackups, longHistory, reportSettings, reportText } from './upkeep.js';
 
 export class HttpError extends Error {
   constructor(status, message) { super(message); this.status = status; }
@@ -17,16 +22,6 @@ const bad = (msg) => { throw new HttpError(400, msg); };
 const need = (user, role) => { if (!auth.hasRole(user, role)) throw new HttpError(403, `your role (${user.role}) does not allow this`); };
 /** Adds a line to the activity log, which is also the audit log. */
 const audit = (message, hostId = null, level = 'info') => broadcast({ type: 'event', event: logEvent(hostId, level, message) });
-
-export function baseUrl(req) {
-  if (process.env.PUBLIC_URL) return process.env.PUBLIC_URL.replace(/\/$/, '');
-  const proto = process.env.TRUST_PROXY === '1' && req.headers['x-forwarded-proto']?.split(',')[0].trim() || 'http';
-  return `${proto}://${req.headers.host}`;
-}
-
-export function clientIp(req) {
-  return process.env.TRUST_PROXY === '1' && req.headers['x-forwarded-for']?.split(',')[0].trim() || req.socket.remoteAddress;
-}
 
 const isHHMM = (v) => typeof v === 'string' && /^([01]\d|2[0-3]):[0-5]\d$/.test(v);
 const isDays = (v) => Array.isArray(v) && v.every((d) => Number.isInteger(d) && d >= 0 && d <= 6);
@@ -61,6 +56,8 @@ function validatePolicy(input, current) {
       check_hours: Number.isInteger(v) && v >= 1 && v <= 168,
       alert_offline: typeof v === 'boolean',
       alert_disk_pct: Number.isInteger(v) && v >= 0 && v <= 100,
+      alert_cpu_pct: Number.isInteger(v) && v >= 0 && v <= 100,
+      alert_mem_pct: Number.isInteger(v) && v >= 0 && v <= 100,
     }[k];
     if (!ok) bad(`invalid value for ${k}`);
     p[k] = typeof v === 'string' && (k === 'cron' || k === 'reboot_cron') ? v.trim() : v;
@@ -112,19 +109,23 @@ route('POST', '/api/login', ({ body, req, res }) => {
   if (!auth.loginAllowed(ip)) throw new HttpError(429, 'too many attempts, try again in 15 minutes');
   const u = typeof body.username === 'string' && typeof body.password === 'string' && auth.login(body.username, body.password);
   if (!u) { auth.loginFailed(ip); throw new HttpError(401, 'wrong username or password'); }
+  if (u.totp_secret) {
+    if (!body.code) return { need_code: true };
+    if (!totp.checkCode(u.id, body.code)) { auth.loginFailed(ip); throw new HttpError(401, 'wrong or already used code'); }
+  } else if (viaInternet(req)) throw new HttpError(403, 'from the internet you need two-factor login: turn it on from your own network first');
   auth.loginSucceeded(ip);
   return loginResponse(req, res, u);
 }, { public: true });
 
 function loginResponse(req, res, u) {
-  res.setHeader('Set-Cookie', auth.sessionCookie(auth.createSession(u.id), baseUrl(req).startsWith('https')));
+  res.setHeader('Set-Cookie', auth.sessionCookie(auth.createSession(u.id), isHttps(req)));
   audit(`🔑 ${u.username} signed in.`);
-  return { user: { id: u.id, username: u.username, role: u.role } };
+  return { user: { id: u.id, username: u.username, role: u.role, totp: !!u.totp_secret } };
 }
 
 route('POST', '/api/logout', ({ req, res }) => {
   auth.destroySession(auth.parseCookies(req.headers.cookie)[auth.COOKIE]);
-  res.setHeader('Set-Cookie', auth.sessionCookie('', baseUrl(req).startsWith('https')));
+  res.setHeader('Set-Cookie', auth.sessionCookie('', isHttps(req)));
   return { ok: true };
 }, { role: 'viewer' });
 
@@ -139,8 +140,35 @@ route('POST', '/api/password', ({ body, user }) => {
   return { ok: true };
 }, { role: 'viewer' });
 
+// --- two-factor login ----------------------------------------------------------
+route('POST', '/api/2fa/setup', ({ user }) => {
+  if (user.totp) throw new HttpError(409, 'two-factor login is already on');
+  const secret = totp.newSecret();
+  db.prepare('UPDATE users SET totp_pending = ? WHERE id = ?').run(secret, user.id);
+  return { secret, uri: `otpauth://totp/AptDeck:${encodeURIComponent(user.username)}?secret=${secret}&issuer=AptDeck` };
+}, { role: 'viewer' });
+
+route('POST', '/api/2fa/enable', ({ body, user }) => {
+  const { totp_pending: secret } = db.prepare('SELECT totp_pending FROM users WHERE id = ?').get(user.id);
+  if (!secret || user.totp) throw new HttpError(409, 'start again');
+  const step = totp.matchStep(secret, body.code);
+  if (!step) bad('that code is not right, check the clock on your phone');
+  const recovery = totp.enable(user.id, secret, step);
+  audit(`🔐 ${user.username} turned on two-factor login.`);
+  return { recovery };
+}, { role: 'viewer' });
+
+route('POST', '/api/2fa/disable', ({ req, body, user }) => {
+  if (viaInternet(req)) throw new HttpError(403, 'only from your own network');
+  const row = db.prepare('SELECT pass_hash FROM users WHERE id = ?').get(user.id);
+  if (typeof body.password !== 'string' || !auth.verifyPassword(body.password, row.pass_hash)) throw new HttpError(403, 'wrong password');
+  totp.disable(user.id);
+  audit(`🔓 ${user.username} turned off two-factor login.`, null, 'warn');
+  return { ok: true };
+}, { role: 'viewer' });
+
 // --- team --------------------------------------------------------------------
-route('GET', '/api/users', () => db.prepare('SELECT id, username, role, created_at FROM users ORDER BY id').all(), { role: 'admin' });
+route('GET', '/api/users', () => db.prepare('SELECT id, username, role, created_at, totp_secret IS NOT NULL AS totp FROM users ORDER BY id').all(), { role: 'admin' });
 
 route('POST', '/api/users', ({ body, user }) => {
   validateAccount(body);
@@ -163,6 +191,10 @@ route('PATCH', '/api/users/:id', ({ params, body, user }) => {
   const target = otherUser(params.id, user);
   if (body.role !== undefined && !auth.ROLES.includes(body.role)) bad('unknown role');
   if (body.password !== undefined) validatePassword(body.password);
+  if (body.totp === false) {
+    totp.disable(target.id);
+    audit(`🔓 ${user.username} turned off two-factor login for ${target.username}.`, null, 'warn');
+  }
   if (body.role !== undefined) {
     db.prepare('UPDATE users SET role = ? WHERE id = ?').run(body.role, target.id);
     audit(`👤 ${user.username} made ${target.username} ${body.role}.`);
@@ -193,6 +225,13 @@ route('GET', '/api/hosts/:id', ({ params }) => ({
   jobs: db.prepare('SELECT * FROM jobs WHERE host_id = ? ORDER BY id DESC LIMIT 30').all(params.id).map((r) => jobRow(r)),
   approvals: pendingApprovals(params.id),
 }));
+
+route('GET', '/api/hosts/:id/history', ({ params, url }) => {
+  hostOr404(params.id);
+  const range = url.searchParams.get('range');
+  if (!Object.hasOwn(RANGES, range)) bad('unknown range');
+  return longHistory(params.id, range);
+});
 
 route('PATCH', '/api/hosts/:id', ({ params, body, user }) => {
   const host = hostOr404(params.id);
@@ -320,14 +359,16 @@ route('GET', '/api/jobs/:id', ({ params }) =>
   jobRow(db.prepare('SELECT * FROM jobs WHERE id = ?').get(params.id), true) || (() => { throw new HttpError(404, 'job not found'); })());
 
 route('GET', '/api/approvals', () => ({
-  pending: pendingApprovals(),
+  pending: pendingApprovals().map((a) => ({ ...a, answers: answersFor(a) })),
   recent: db.prepare(`SELECT a.*, h.name AS host_name FROM approvals a JOIN hosts h ON h.id = a.host_id
     WHERE a.status != 'pending' ORDER BY a.id DESC LIMIT 20`).all(),
 }));
 
 route('POST', '/api/approvals/:id', ({ params, body, user }) => {
-  try { return decideApproval(Number(params.id), body.approve === true, `web:${user.username}`); }
-  catch (e) { throw new HttpError(409, e.message); }
+  try {
+    const message = answerApproval(Number(params.id), body.answer ?? (body.approve === true ? 'yes' : 'no'), `web:${user.username}`);
+    return { ...approvalRow(Number(params.id)), message };
+  } catch (e) { throw new HttpError(409, e.message); }
 }, { role: 'operator' });
 
 route('GET', '/api/events', ({ url }) => {
@@ -336,13 +377,165 @@ route('GET', '/api/events', ({ url }) => {
     ${host ? 'WHERE e.host_id = ?' : ''} ORDER BY e.id DESC LIMIT 200`).all(...(host ? [host] : []));
 });
 
+// --- messaging -----------------------------------------------------------------
+const tidy = (fn) => { try { return fn(); } catch (e) { return bad(e.message); } };
+const channelOr404 = (id) => getChannel(id) || (() => { throw new HttpError(404, 'channel not found'); })();
+function channelFields(body, current) {
+  const name = String(body.name ?? current?.name ?? '').trim().slice(0, 60) || SERVICES[current?.type || body.type].name;
+  const level = body.level ?? current?.level ?? 'all';
+  if (!LEVELS.includes(level)) bad('unknown level');
+  return { name, level, enabled: Number(body.enabled ?? current?.enabled ?? true) };
+}
+
+route('GET', '/api/channels', () => ({
+  services: Object.entries(SERVICES).map(([type, { name, help, fields }]) => ({ type, name, help, fields })),
+  channels: publicChannels(),
+}), { role: 'admin' });
+
+route('POST', '/api/channels', ({ body, user }) => {
+  if (!Object.hasOwn(SERVICES, body.type)) bad('unknown service');
+  const config = tidy(() => cleanConfig(body.type, body.config));
+  const f = channelFields(body);
+  const { lastInsertRowid } = db.prepare('INSERT INTO channels (type, name, config, level, enabled) VALUES (?, ?, ?, ?, ?)')
+    .run(body.type, f.name, JSON.stringify(config), f.level, f.enabled);
+  syncTelegram();
+  audit(`📨 ${user.username} added the ${SERVICES[body.type].name} channel "${f.name}".`);
+  return { id: Number(lastInsertRowid) };
+});
+
+route('PATCH', '/api/channels/:id', ({ params, body, user }) => {
+  const ch = channelOr404(params.id);
+  const config = body.config === undefined ? ch.config : tidy(() => cleanConfig(ch.type, body.config, ch.config));
+  const f = channelFields(body, ch);
+  db.prepare('UPDATE channels SET name = ?, config = ?, level = ?, enabled = ?, last_error = NULL WHERE id = ?')
+    .run(f.name, JSON.stringify(config), f.level, f.enabled, ch.id);
+  syncTelegram();
+  audit(`📨 ${user.username} changed the channel "${f.name}".`);
+  return { ok: true };
+});
+
+route('DELETE', '/api/channels/:id', ({ params, user }) => {
+  const ch = channelOr404(params.id);
+  db.prepare('DELETE FROM channels WHERE id = ?').run(ch.id);
+  syncTelegram();
+  audit(`📨 ${user.username} removed the channel "${ch.name}".`);
+  return { ok: true };
+});
+
+route('POST', '/api/channels/:id/test', async ({ params, user }) => {
+  const ch = channelOr404(params.id);
+  try { await sendTo(ch, { ...message(`👋 Test message from **AptDeck**, sent by ${user.username}.`), test: true }); }
+  catch (e) { throw new HttpError(502, `${ch.name}: ${e.message}`); }
+  return { ok: true };
+});
+
+route('POST', '/api/telegram-chats', async ({ body }) => {
+  const token = String(body.token || '').trim();
+  if (!/^\d+:[\w-]+$/.test(token)) bad('that is not a Telegram bot token');
+  try { return { chats: await telegramChats(token) }; } catch (e) { throw new HttpError(502, `Telegram: ${e.message}`); }
+});
+
+// --- Discord bot ---------------------------------------------------------------
+route('GET', '/api/discord', () => discordStatus(), { role: 'admin' });
+
+route('POST', '/api/discord', async ({ body, user }) => {
+  const patch = {};
+  if (body.token !== undefined) {
+    const token = String(body.token).trim();
+    if (token && !/^[\w.-]{20,120}$/.test(token)) bad('that is not a Discord bot token');
+    patch.token = token;
+  }
+  if (body.channel_id !== undefined) {
+    if (!/^\d{5,25}$/.test(String(body.channel_id))) bad('unknown channel');
+    patch.channel_id = String(body.channel_id);
+  }
+  if (body.remove_person !== undefined) patch.allowed = discordConfig().people.filter((p) => !p.env && p.id !== String(body.remove_person));
+  if (!Object.keys(patch).length) bad('nothing to change');
+  saveDiscord(patch);
+  audit(`🤖 ${user.username} changed the Discord bot settings.`);
+  if (patch.token !== undefined || patch.channel_id) {
+    await startDiscordBot().catch(() => { /* shown in the status */ });
+    if (patch.channel_id) for (let i = 0; i < 40 && discordStatus().state === 'connecting'; i++) await new Promise((r) => setTimeout(r, 250));
+  }
+  return discordStatus();
+});
+
+route('POST', '/api/discord/code', () => ({ code: newPairingCode(), minutes: 10 }));
+
+route('POST', '/api/discord/test', async ({ user }) => {
+  if (!discordStatus().channel_id) bad('choose a channel first');
+  try { await sendDiscord(`👋 Test message from **AptDeck**, sent by ${user.username}. Reboot questions will appear here.`); }
+  catch (e) { throw new HttpError(502, `Discord: ${e.message}`); }
+  return { ok: true };
+});
+
+// --- access from the internet ----------------------------------------------------
+const remoteView = (req) => ({ ...remote(), local: localUrl(req), agent_urls: agentUrls() });
+route('GET', '/api/remote', ({ req }) => remoteView(req), { role: 'admin' });
+
+route('POST', '/api/remote', ({ req, body, user }) => {
+  let url = String(body.url ?? '').trim().replace(/\/+$/, '');
+  if (url && !/^https?:/i.test(url)) url = `https://${url}`;
+  if (url) {
+    let u;
+    try { u = new URL(url); } catch { bad('that is not a valid address'); }
+    if (u.protocol !== 'https:') bad('the internet address must use https');
+    if (u.pathname !== '/' || u.search || u.username) bad('only the address, for example https://aptdeck.example.com');
+    url = u.origin;
+  }
+  const open_panel = body.open_panel === true;
+  if (open_panel && !user.totp) throw new HttpError(409, 'turn on two-factor login for your account first');
+  setSetting('remote', { url, open_panel });
+  sendHubUrls();
+  audit(`🌍 ${user.username} set the internet address to ${url || 'none'}${url ? ` (${open_panel ? 'servers and panel' : 'servers only'})` : ''}.`, null, 'warn');
+  return remoteView(req);
+});
+
+/** Opens the internet address from here and checks that this same hub answers. */
+route('POST', '/api/remote/test', async () => {
+  const { url } = remote();
+  if (!url) bad('save an address first');
+  let r;
+  try { r = await fetch(`${url}/api/agent/whoami`, { signal: AbortSignal.timeout(10_000), redirect: 'error' }); }
+  catch (e) { throw new HttpError(502, `cannot reach ${url} (${e.cause?.code || e.message}). Is the tunnel running?`); }
+  const j = await r.json().catch(() => ({}));
+  if (j.aptdeck !== instanceId()) throw new HttpError(502, `${url} answers, but it does not lead to this AptDeck (HTTP ${r.status})`);
+  return { ok: true };
+});
+
+route('GET', '/api/agent/whoami', () => ({ aptdeck: instanceId() }), { public: true });
+route('GET', '/api/agent/proof', ({ url }) => {
+  const nonce = url.searchParams.get('nonce') || '';
+  if (!/^[0-9a-f]{32}$/.test(nonce)) bad('nonce required');
+  return { proof: hubProof(url.searchParams.get('host') || '', nonce) || '' };
+}, { public: true });
+
+// --- report and backups ------------------------------------------------------------
+route('GET', '/api/upkeep', () => ({ report: reportSettings(), backups: listBackups() }), { role: 'admin' });
+
+route('POST', '/api/report', ({ body, user }) => {
+  const { mode, time, day } = body;
+  if (!['off', 'daily', 'weekly'].includes(mode) || !isHHMM(time) || !isDays([day])) bad('invalid report settings');
+  setSetting('report', { mode, time, day });
+  audit(`📋 ${user.username} set the report to ${mode}.`);
+  return { ok: true };
+});
+route('GET', '/api/report', () => ({ text: reportText() }));
+
+route('POST', '/api/backup', ({ res, user }) => {
+  const data = tidy(freshBackup);
+  audit(`💾 ${user.username} downloaded a backup.`, null, 'warn');
+  res.setHeader('Content-Type', 'application/octet-stream');
+  return data;
+});
+
 // --- enrollment --------------------------------------------------------------
 route('POST', '/api/enroll-tokens', ({ req, body, user }) => {
   audit(`➕ ${user.username} created an install command${body.label ? ` for ${String(body.label).slice(0, 64)}` : ''}.`);
   const token = auth.randomToken(24);
   db.prepare('INSERT INTO enroll_tokens (token_hash, label, expires_at) VALUES (?, ?, ?)')
     .run(auth.sha256(token), String(body.label || '').slice(0, 64), now() + 24 * 3600e3);
-  const base = baseUrl(req);
+  const base = body.where !== 'local' && remote().url || localUrl(req);
   const debUrl = `${base}/agent/aptdeck-agent.deb`;
   return {
     token, expires_in_h: 24,

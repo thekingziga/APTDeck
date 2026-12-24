@@ -1,11 +1,15 @@
 import base64
 import hashlib
+import hmac
 import importlib.machinery
 import importlib.util
+import io
+import json
 import os
 import socket
 import struct
 import sys
+import tempfile
 import threading
 import types
 import unittest
@@ -270,6 +274,44 @@ class TestWebSocketClient(unittest.TestCase):
             ws.close()
         t.join(timeout=5)
         self.assertEqual(received_from_client, [(10, b"ping")])
+
+
+class TestHubAddresses(unittest.TestCase):
+    CFG = {"hub": "http://10.0.0.5:8080", "host_id": "h", "secret": "s3cret", "hubs": ["https://deck.example.com", "http://10.0.0.5:8080"]}
+
+    def test_addresses_are_saved_and_checked(self):
+        with tempfile.TemporaryDirectory() as d:
+            path = os.path.join(d, "agent.json")
+            with mock.patch.object(agent, "CONFIG", path):
+                agent.write_config({"hub": "http://a:1", "host_id": "h", "secret": "s"})
+                agent.save_hub_urls(["https://b/", "ftp://x", 5, "http://a:1"])
+                cfg = agent.load_config()
+                self.assertEqual(cfg["hubs"], ["https://b", "http://a:1"])
+                self.assertEqual(cfg["secret"], "s")
+                self.assertEqual(agent.hub_addresses(cfg), ["https://b", "http://a:1"])
+                agent.save_hub_urls([])
+                self.assertEqual(agent.load_config(), cfg)
+
+    def answer(self, make):
+        def urlopen(url, timeout=None):
+            nonce = url.rsplit("nonce=", 1)[1]
+            return io.BytesIO(json.dumps({"proof": make(nonce)}).encode())
+        return mock.patch.object(agent.urllib.request, "urlopen", side_effect=urlopen)
+
+    def test_plain_http_hub_must_prove_itself(self):
+        key = hashlib.sha256(b"s3cret").hexdigest().encode()
+        lan = self.CFG["hub"]
+        with self.answer(lambda n: hmac.new(key, n.encode(), hashlib.sha256).hexdigest()):
+            self.assertTrue(agent.is_our_hub(lan, self.CFG))
+        with self.answer(lambda n: "0" * 64):
+            self.assertFalse(agent.is_our_hub(lan, self.CFG))
+        self.assertTrue(agent.is_our_hub("https://deck.example.com", self.CFG))
+        self.assertTrue(agent.is_our_hub(lan, {"hub": lan}))  # one address only: as before
+
+    def test_secret_is_not_sent_to_a_stranger(self):
+        with self.answer(lambda n: ""), mock.patch.object(agent, "WebSocket") as ws, mock.patch.object(agent, "log"):
+            self.assertFalse(agent.session(self.CFG["hub"], self.CFG, 1))
+            ws.assert_not_called()
 
 
 if __name__ == "__main__":

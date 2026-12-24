@@ -3,7 +3,7 @@ import { db, now, getHost, setHostJson, jobRow, bundledAgent, isAgentOutdated } 
 import { sendToAgent, isOnline, publicHost } from './agents.js';
 import { broadcast } from './ui.js';
 import { notify } from './notify.js';
-import { inTimeWindow } from './cron.js';
+import { inTimeWindow, hhmmToMinutes } from './cron.js';
 
 export const JOB_KINDS = ['upgrade', 'autoremove', 'reboot', 'shutdown', 'exec', 'agent_update'];
 const MAX_OUTPUT = 512 * 1024;
@@ -231,6 +231,66 @@ export function decideApproval(id, approve, by) {
   broadcast({ type: 'approval_update', approval: updated });
   if (!approve) notify(`🚫 **${a.host_name}**: ${a.kind} denied by ${by}.`, { hostId: a.host_id });
   return updated;
+}
+
+// --- answers to a question, the same in Discord, Telegram and the web page ---------------------
+const DAY = 24 * 3600e3;
+export function answersFor(a) {
+  if (a.kind !== 'reboot') return [{ id: 'yes', label: `Yes, ${a.kind} now`, style: 'yes' }, { id: 'no', label: 'No', style: 'no' }];
+  const at = getHost(a.host_id)?.policy.reboot_window_start || '03:00';
+  return [{ id: 'yes', label: 'Reboot now', style: 'yes' }, { id: 'tonight', label: `Reboot at ${at}` },
+    { id: 'later', label: 'Ask me tomorrow' }, { id: 'no', label: 'No', style: 'no' }];
+}
+
+/** Returns a line that says what was decided; throws when it cannot be done. */
+export function answerApproval(id, answer, by) {
+  const a = approvalRow(id);
+  if (!a) throw new Error('unknown approval');
+  if (!answersFor(a).some((x) => x.id === answer)) throw new Error('unknown answer');
+  if (answer === 'yes' || answer === 'no') {
+    decideApproval(id, answer === 'yes', by);
+    return answer === 'yes' ? `✅ Approved by ${by}` : `🚫 Denied by ${by}`;
+  }
+  if (a.status !== 'pending') throw new Error(`already ${a.status}${a.decided_by ? ` by ${a.decided_by}` : ''}`);
+  if (answer === 'later') {
+    db.prepare('UPDATE approvals SET remind_at = ? WHERE id = ?').run(now() + DAY, id);
+    broadcast({ type: 'approval_update', approval: approvalRow(id) });
+    return `⏰ ${by}: I will ask again tomorrow`;
+  }
+  const at = new Date();
+  const mins = hhmmToMinutes(getHost(a.host_id).policy.reboot_window_start);
+  at.setHours(Math.floor(mins / 60), mins % 60, 0, 0);
+  if (at.getTime() < now() + 60_000) at.setDate(at.getDate() + 1);
+  scheduleOneTimeReboot(a.host_id, at.getTime(), by);
+  closeApproval(id, 'approved', by);
+  return `🕒 Reboot planned for ${at.toLocaleString()} by ${by}`;
+}
+
+function closeApproval(id, status, by) {
+  db.prepare('UPDATE approvals SET status = ?, decided_at = ?, decided_by = ? WHERE id = ?').run(status, now(), by, id);
+  broadcast({ type: 'approval_update', approval: approvalRow(id) });
+}
+
+/** The system started or stopped needing a reboot, for example after its own nightly updates. */
+export function rebootNeedChanged(hostId, needed) {
+  const host = getHost(hostId);
+  if (!needed) {
+    for (const a of pendingApprovals(hostId)) if (a.kind === 'reboot') closeApproval(a.id, 'expired', 'no longer needed');
+    return;
+  }
+  if (host.policy.reboot !== 'ask' || host.state.scheduled_reboot_at) return;
+  // An upgrade that just ran has already asked.
+  const recent = db.prepare(`SELECT 1 FROM approvals WHERE host_id = ? AND kind = 'reboot' AND COALESCE(decided_at, created_at) > ?`).get(hostId, now() - 10 * 60_000);
+  const busy = db.prepare(`SELECT 1 FROM jobs WHERE host_id = ? AND status = 'running' AND kind != 'exec'`).get(hostId);
+  if (!recent && !busy) requestApproval(hostId, 'reboot', 'installed updates need a reboot to take effect');
+}
+
+/** Questions put off until tomorrow come back. */
+export function remindApprovals(t) {
+  for (const a of pendingApprovals().filter((x) => x.remind_at && x.remind_at <= t)) {
+    db.prepare('UPDATE approvals SET remind_at = NULL WHERE id = ?').run(a.id);
+    notify(`❓ **${a.host_name}**: ${a.kind} still waiting: ${a.reason}`, { hostId: a.host_id, approval: a });
+  }
 }
 
 /** Ask the agent to re-check available updates. */

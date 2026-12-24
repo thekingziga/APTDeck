@@ -6,7 +6,7 @@
    The user wants *all* context saved to files so any agent can continue.
 3. Layout:
    - `server/` hub (Node, ESM, no build). Entry `server/index.js`.
-   - `public/` web UI (vanilla JS, hash router in `app.js`).
+   - `public/` web UI (vanilla JS, hash router in `app.js`, settings pages in `settings.js`).
    - `agent/aptdeck-agent.py` Linux agent (Python 3 stdlib only, must stay compatible with 3.7+).
    - `agent/install.sh` installer served by the hub at `/install.sh`.
 4. Run locally: `npm install && npm start` (http://localhost:8080). Test agent in Docker:

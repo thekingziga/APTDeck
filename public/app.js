@@ -4,7 +4,7 @@
 const $ = (sel, root = document) => root.querySelector(sel);
 const app = $('#app');
 const S = {
-  user: null, agentVersion: '0.3.0', agentSha: '', hosts: new Map(), approvals: [], ws: null, view: null, detail: null,
+  user: null, agentVersion: '0.4.0', agentSha: '', hosts: new Map(), approvals: [], ws: null, view: null, detail: null,
   filterTag: '', search: '', bulkMode: false, selected: new Set(),
 };
 
@@ -140,6 +140,9 @@ function onLive(m) {
         if (atBottom) pre.scrollTop = pre.scrollHeight;
       }
       break;
+    case 'discord_changed':
+      if (S.view === 'settings' && S.settingsPage === 'discord') run(pageDiscord)($('#set'));
+      break;
     case 'approval_update':
       S.approvals = S.approvals.filter((a) => a.id !== m.approval.id);
       if (m.approval.status === 'pending') S.approvals.push(m.approval);
@@ -195,7 +198,7 @@ async function route() {
   if (page === 'approvals') return viewApprovals();
   if (page === 'activity') return viewActivity();
   if (page === 'add' && S.user.role === 'admin') return viewAdd();
-  if (page === 'settings') return viewSettings();
+  if (page === 'settings') return viewSettings(id);
   return viewHosts();
 }
 window.addEventListener('hashchange', run(route));
@@ -212,7 +215,12 @@ function viewAuth(setup) {
   $('#auth').onsubmit = run(async (e) => {
     e.preventDefault();
     const f = new FormData(e.target);
-    const r = await api('POST', setup ? '/api/setup' : '/api/login', { username: String(f.get('username') || '').trim(), password: f.get('password') });
+    const r = await api('POST', setup ? '/api/setup' : '/api/login', { username: String(f.get('username') || '').trim(), password: f.get('password'), code: f.get('code') || undefined });
+    if (r.need_code) {
+      if (!$('#auth-code')) e.target.querySelector('button').insertAdjacentHTML('beforebegin', '<label class="field" id="auth-code">Code from your phone, or a recovery code <input name="code" autocomplete="one-time-code" required></label>');
+      $('#auth-code input').focus();
+      return;
+    }
     S.user = r.user;
     document.body.dataset.role = S.user.role;
     await startSession();
@@ -421,7 +429,7 @@ async function viewHost(id) {
   const data = await api('GET', `/api/hosts/${encodeURIComponent(id)}`);
   S.hosts.set(id, data.host);
   S.detail = {
-    id, history: data.history, jobs: data.jobs, approvals: data.approvals, tab: 'overview',
+    id, history: data.history, jobs: data.jobs, approvals: data.approvals, tab: 'overview', range: '1h', long: [],
     openJob: null, term: null, sid: null, showSchedBox: false,
     selPkgs: new Set(),
     services: null, svcFilter: 'all', svcSearch: '', svcLog: null,
@@ -604,8 +612,8 @@ function renderBanners() {
   const eid = encodeURIComponent(h.id);
   const list = S.approvals.filter((a) => a.host_id === S.detail.id);
   const apprHtml = list.map((a) => `<div class="banner row spread" style="margin-top:12px">
-    <span>⚠️ <b>${esc(a.kind)}</b> waiting for approval — ${esc(a.reason)} <span class="muted">(${ago(a.created_at)})</span></span>
-    <span class="row"><button class="primary" data-approve="${a.id}">Approve</button><button data-deny="${a.id}">Deny</button></span></div>`).join('');
+    <span>⚠️ <b>${esc(a.kind)}</b> waiting for approval — ${esc(a.reason)} <span class="muted">(${ago(a.created_at)}${approvalNote(a)})</span></span>
+    <span class="row">${approvalButtons(a)}</span></div>`).join('');
 
   let schedHtml = '';
   if (h.state?.scheduled_reboot_at) {
@@ -632,11 +640,19 @@ function renderBanners() {
   });
 }
 
+function approvalButtons(a) {
+  const b = (answer, label, cls = '') => `<button class="${cls}" data-approve="${a.id}" data-answer="${answer}">${esc(label)}</button>`;
+  if (a.kind !== 'reboot') return b('yes', 'Approve', 'primary') + b('no', 'Deny');
+  const at = S.hosts.get(a.host_id)?.policy.reboot_window_start || '03:00';
+  return b('yes', 'Reboot now', 'primary') + b('tonight', `Reboot at ${at}`) + b('later', 'Ask me tomorrow') + b('no', 'No');
+}
+const approvalNote = (a) => a.remind_at ? ` · asks again ${esc(when(a.remind_at))}` : '';
+
 function bindApprovalButtons(root) {
-  for (const b of root.querySelectorAll('[data-approve],[data-deny]')) {
+  for (const b of root.querySelectorAll('[data-approve]')) {
     b.onclick = run(async () => {
-      const id = b.dataset.approve || b.dataset.deny;
-      await api('POST', `/api/approvals/${id}`, { approve: !!b.dataset.approve });
+      const r = await api('POST', `/api/approvals/${b.dataset.approve}`, { answer: b.dataset.answer });
+      toast(r.message);
     });
   }
 }
@@ -653,7 +669,8 @@ function spark(points, key, color, max = 100) {
 function renderOverview() {
   const el = $('#p-overview');
   if (!el) return;
-  const h = host(), m = h.online ? h.metrics : {}, i = h.info, inv = h.inventory, hist = S.detail.history;
+  const d = S.detail;
+  const h = host(), m = h.online ? h.metrics : {}, i = h.info, inv = h.inventory, hist = d.range === '1h' ? d.history : d.long;
   el.innerHTML = `<div class="grid2">
     <div class="card"><h2>System</h2><dl class="kv">
       <dt>OS</dt><dd>${esc(i.os)}</dd><dt>Kernel</dt><dd>${esc(i.kernel)} (${esc(i.arch)})</dd>
@@ -662,9 +679,10 @@ function renderOverview() {
       <dt>Uptime</dt><dd>${dur(m.uptime)}</dd><dt>Packages</dt><dd>${esc(i.pkg_manager || 'unsupported')}${i.init ? ` · init: ${esc(i.init)}` : ''}</dd>
       <dt>Agent</dt><dd>v${esc(i.agent_version)}${i.agent_sha ? ` (${esc(i.agent_sha.slice(0, 7))})` : ''} · Python ${esc(i.python)} ${h.online ? '<button class="small" id="ov-reinstall" style="margin-left:6px">Re-sync agent</button>' : ''}</dd>
     </dl></div>
-    <div class="card"><h2>Live</h2>
+    <div class="card"><div class="row spread"><h2>${d.range === '1h' ? 'Live' : 'History'}</h2><div class="row" style="gap:4px">${['1h', '24h', '7d', '30d'].map((x) => `<button class="small ${d.range === x ? 'active-pill' : ''}" data-range="${x}">${x}</button>`).join('')}</div></div>
       ${meter('CPU', m.cpu_pct)}${spark(hist, 'cpu', 'var(--accent)')}
       ${meter('RAM', m.mem_pct, m.mem_used ? bytes(m.mem_used) : undefined)}${spark(hist, 'mem', 'var(--ok)')}
+      ${d.range === '1h' ? '' : `${meter('Disk', maxDisk(m))}${spark(hist, 'disk', 'var(--warn)')}`}
       <p class="muted small">Load ${(m.load || []).map((x) => x.toFixed(2)).join(' / ') || '–'} · Swap ${m.swap_pct ?? '–'}% · ${m.procs ?? '–'} processes
         ${m.temp != null ? ` · <span class="${m.temp > 75 ? 'err' : ''}">${m.temp}°C</span>` : ''}
         ${m.net ? ` · ↓ ${bytes(m.net.rx)}/s ↑ ${bytes(m.net.tx)}/s` : ''}</p></div>
@@ -678,6 +696,12 @@ function renderOverview() {
     ${inv.containers ? `<div class="card table-wrap"><div class="row spread"><h2>Docker containers</h2><button class="small" id="ov-docker">Manage →</button></div><table><thead><tr><th>Name</th><th>Image</th><th>Status</th></tr></thead><tbody>
       ${inv.containers.slice(0, 8).map((c) => `<tr><td>${esc(c.name)}</td><td class="mono small">${esc(c.image)}</td><td class="${c.state === 'running' ? 'ok' : 'warn'}">${esc(c.status)}</td></tr>`).join('')}</tbody></table></div>` : ''}
   </div>`;
+  for (const b of el.querySelectorAll('[data-range]')) b.onclick = run(async () => {
+    const { range } = b.dataset;
+    if (range !== '1h') d.long = await api('GET', `/api/hosts/${encodeURIComponent(d.id)}/history?range=${range}`);
+    d.range = range;
+    if (S.detail === d) renderOverview();
+  });
   const ri = $('#ov-reinstall');
   if (ri) ri.onclick = () => startHostJob('agent_update');
   $('#ov-procs').onclick = () => showTab('processes');
@@ -1038,7 +1062,7 @@ function renderPolicy() {
         <h2>Post-update reboot & maintenance window</h2>
         <label class="field">When an update requires a reboot
           <select name="reboot" id="pol-rmode">
-            <option value="ask" ${p.reboot === 'ask' ? 'selected' : ''}>Ask me first (Discord buttons + web banner)</option>
+            <option value="ask" ${p.reboot === 'ask' ? 'selected' : ''}>Ask me first (Discord, Telegram and here)</option>
             <option value="window" ${p.reboot === 'window' ? 'selected' : ''}>Reboot automatically in maintenance window</option>
             <option value="auto" ${p.reboot === 'auto' ? 'selected' : ''}>Reboot automatically immediately</option>
             <option value="never" ${p.reboot === 'never' ? 'selected' : ''}>Never — just notify me</option>
@@ -1074,6 +1098,10 @@ function renderPolicy() {
         <div class="row">
           <label class="field" style="flex:1;min-width:180px">Check updates every (hours) <input type="number" name="check_hours" min="1" max="168" value="${p.check_hours}"></label>
           <label class="field" style="flex:1;min-width:180px">Disk usage alert % (0 = off) <input type="number" name="alert_disk_pct" min="0" max="100" value="${p.alert_disk_pct}"></label>
+        </div>
+        <div class="row">
+          <label class="field" style="flex:1;min-width:180px">CPU alert % for 10 minutes (0 = off) <input type="number" name="alert_cpu_pct" min="0" max="100" value="${p.alert_cpu_pct}"></label>
+          <label class="field" style="flex:1;min-width:180px">Memory alert % for 10 minutes (0 = off) <input type="number" name="alert_mem_pct" min="0" max="100" value="${p.alert_mem_pct}"></label>
         </div>
         <label class="check"><input type="checkbox" name="auto_update_agent" ${p.auto_update_agent !== false ? 'checked' : ''}> Automatically update agent when a new hub update is pushed</label>
         <label class="check"><input type="checkbox" name="alert_offline" ${p.alert_offline ? 'checked' : ''}> Notify when the host goes offline</label>
@@ -1121,6 +1149,8 @@ function renderPolicy() {
       check_hours: Number(f.check_hours.value),
       alert_offline: f.alert_offline.checked,
       alert_disk_pct: Number(f.alert_disk_pct.value),
+      alert_cpu_pct: Number(f.alert_cpu_pct.value),
+      alert_mem_pct: Number(f.alert_mem_pct.value),
     };
     await api('PATCH', `/api/hosts/${encodeURIComponent(S.detail.id)}`, { policy });
     toast('Policy saved.');
@@ -1179,10 +1209,10 @@ async function viewApprovals() {
   S.approvals = pending;
   renderBadge();
   app.innerHTML = `<h1>Approvals</h1><div class="stack" style="margin-top:16px">
-    ${pending.map((a) => `<div class="banner row spread"><span>⚠️ <a href="#/host/${encodeURIComponent(a.host_id)}"><b>${esc(a.host_name)}</b></a>: ${esc(a.kind)} — ${esc(a.reason)} <span class="muted">(${ago(a.created_at)})</span></span>
-      <span class="row"><button class="primary" data-approve="${a.id}">Approve</button><button data-deny="${a.id}">Deny</button></span></div>`).join('') || '<p class="muted">Nothing is waiting for approval.</p>'}
+    ${pending.map((a) => `<div class="banner row spread"><span>⚠️ <a href="#/host/${encodeURIComponent(a.host_id)}"><b>${esc(a.host_name)}</b></a>: ${esc(a.kind)} — ${esc(a.reason)} <span class="muted">(${ago(a.created_at)}${approvalNote(a)})</span></span>
+      <span class="row">${approvalButtons(a)}</span></div>`).join('') || '<p class="muted">Nothing is waiting for approval.</p>'}
     <div class="card table-wrap"><h2>Recent decisions</h2><table><thead><tr><th>Host</th><th>Action</th><th>Decision</th><th>By</th><th>When</th></tr></thead><tbody>
-      ${recent.map((a) => `<tr><td>${esc(a.host_name)}</td><td>${esc(a.kind)}</td><td class="${a.status === 'approved' ? 'ok' : 'err'}">${esc(a.status)}</td><td>${esc(a.decided_by)}</td><td>${when(a.decided_at)}</td></tr>`).join('')}
+      ${recent.map((a) => `<tr><td>${esc(a.host_name)}</td><td>${esc(a.kind)}</td><td class="${{ approved: 'ok', denied: 'err' }[a.status] || 'muted'}">${esc(a.status)}</td><td>${esc(a.decided_by)}</td><td>${when(a.decided_at)}</td></tr>`).join('')}
     </tbody></table></div></div>`;
   bindApprovalButtons(app);
 }
@@ -1207,13 +1237,15 @@ function viewAdd() {
     <ol><li>Click <b>Generate install command</b> (single-use, valid 24 hours).</li><li>Run it on the Linux machine as root.</li><li>The host appears on the dashboard within seconds and auto-updates whenever the hub updates.</li></ol>
     <div class="row">
       <input id="label" placeholder="Label (optional, e.g. rpi4-garage)">
+      <select id="where" aria-label="Where the server is" hidden><option value="internet">Server can be anywhere</option><option value="local">Server is on my network</option></select>
       <button class="primary" id="gen">Generate install command</button>
       <a class="btn" href="/agent/aptdeck-agent.deb" download>⬇ Download .deb</a>
     </div>
     <div id="cmd"></div>
-    <p class="muted small">Make sure the URL in the command is reachable from the server. Set <code>PUBLIC_URL</code> on the hub (and use HTTPS) for servers on the internet.</p></div>`;
+    <p class="muted small" id="where-note">The server must be able to reach the address in the command. For servers outside your network, first set up <a href="#/settings/remote">access from outside</a>.</p></div>`;
+  run(async () => { if ((await api('GET', '/api/remote')).url && $('#where')) { $('#where').hidden = false; $('#where-note').hidden = true; } })();
   $('#gen').onclick = run(async () => {
-    const r = await api('POST', '/api/enroll-tokens', { label: $('#label').value });
+    const r = await api('POST', '/api/enroll-tokens', { label: $('#label').value, where: $('#where').hidden ? undefined : $('#where').value });
     const box = (title, cmd, i) => `<h3>${title}</h3><div class="copy-box"><code>${esc(cmd)}</code><button data-copy="${i}">Copy</button></div>`;
     $('#cmd').innerHTML = `<div class="stack">${box('Option A — One-line installer (installs .deb on Debian/Ubuntu/RPi OS, native service elsewhere)', r.command, 0)}
       ${box('Option B — Direct .deb package install (Debian / Ubuntu / Raspberry Pi OS)', r.deb_command, 1)}
@@ -1222,85 +1254,6 @@ function viewAdd() {
       b.onclick = run(async () => { await copyText([r.command, r.deb_command][b.dataset.copy]); toast('Copied.'); });
     }
   });
-}
-
-const ROLE_TEXT = {
-  viewer: 'can look at everything',
-  operator: 'can also run updates and reboots, and manage services and containers',
-  admin: 'can do everything, including the root terminal, commands, policies, hosts and team',
-};
-
-async function renderTeam() {
-  const users = await api('GET', '/api/users');
-  const box = $('#team');
-  if (!box) return;
-  const options = (sel) => Object.keys(ROLE_TEXT).map((r) => `<option value="${r}" ${r === sel ? 'selected' : ''}>${r}</option>`).join('');
-  box.innerHTML = `<h2>Team</h2>
-    <div class="table-wrap"><table><thead><tr><th>Username</th><th>Role</th><th>Added</th><th></th></tr></thead><tbody>
-      ${users.map((u) => `<tr><td><b>${esc(u.username)}</b></td>
-        <td>${u.id === S.user.id ? `${esc(u.role)} (you)` : `<select data-urole="${u.id}" aria-label="Role of ${esc(u.username)}">${options(u.role)}</select>`}</td>
-        <td class="small muted">${when(u.created_at)}</td>
-        <td><div class="actions-cell">${u.id === S.user.id ? '' : `<button class="small" data-upass="${u.id}">Set password</button><button class="small danger" data-udel="${u.id}">Remove</button>`}</div></td></tr>`).join('')}
-    </tbody></table></div>
-    <form class="row" id="add-user">
-      <input name="username" placeholder="Username" aria-label="Username" autocomplete="off" required>
-      <input name="password" type="password" placeholder="First password (10+ characters)" aria-label="First password" autocomplete="new-password" minlength="10" required style="min-width:240px">
-      <select name="role" aria-label="Role">${options('viewer')}</select>
-      <button class="primary">Add person</button></form>
-    <ul class="muted small">${Object.entries(ROLE_TEXT).map(([r, t]) => `<li><b>${r}</b> ${t}</li>`).join('')}</ul>`;
-  const nameOf = (id) => users.find((u) => u.id === Number(id)).username;
-  for (const s of box.querySelectorAll('[data-urole]')) {
-    s.onchange = async () => {
-      try { await api('PATCH', `/api/users/${s.dataset.urole}`, { role: s.value }); toast(`${nameOf(s.dataset.urole)} is now ${s.value}.`); }
-      catch (e) { toast(e.message, true); }
-      run(renderTeam)();
-    };
-  }
-  for (const b of box.querySelectorAll('[data-upass]')) {
-    b.onclick = run(async () => {
-      const password = prompt(`New password for ${nameOf(b.dataset.upass)} (10+ characters). They are signed out.`);
-      if (!password) return;
-      await api('PATCH', `/api/users/${b.dataset.upass}`, { password });
-      toast('Password set.');
-    });
-  }
-  for (const b of box.querySelectorAll('[data-udel]')) {
-    b.onclick = run(async () => {
-      if (!confirm(`Remove ${nameOf(b.dataset.udel)}? They are signed out at once.`)) return;
-      await api('DELETE', `/api/users/${b.dataset.udel}`);
-      run(renderTeam)();
-    });
-  }
-  $('#add-user').onsubmit = run(async (e) => {
-    e.preventDefault();
-    const f = e.target;
-    await api('POST', '/api/users', { username: f.username.value.trim(), password: f.password.value, role: f.role.value });
-    toast(`${f.username.value.trim()} can sign in now.`);
-    run(renderTeam)();
-  });
-}
-
-function viewSettings() {
-  S.view = 'settings';
-  app.innerHTML = `<h1>Settings</h1><div class="grid2" style="margin-top:16px">
-    <form class="card stack" id="pw"><h2>Change password</h2>
-      <label class="field">Current password <input type="password" name="old" autocomplete="current-password" required></label>
-      <label class="field">New password <input type="password" name="new" autocomplete="new-password" minlength="10" required></label>
-      <div><button class="primary">Change password</button></div></form>
-    <div class="card stack"><h2>Signed in as ${esc(S.user.username)}</h2>
-      <p class="muted">Bundled agent: <code>v${esc(S.agentVersion)}</code>${S.agentSha ? ` (<code>${esc(S.agentSha.slice(0, 7))}</code>)` : ''}. Connected hosts auto-update when a new agent is pushed (unless disabled in host Policy).</p>
-      <p class="muted">Your role: <b>${esc(S.user.role)}</b>, ${ROLE_TEXT[S.user.role]}.</p>
-      <p class="muted">Discord bot, webhook and public URL are configured in the hub's <code>.env</code> file — see README.</p>
-      <div><button id="logout">Sign out</button></div></div>
-    ${S.user.role === 'admin' ? '<div class="card stack" id="team" style="grid-column:1/-1"></div>' : ''}</div>`;
-  if (S.user.role === 'admin') run(renderTeam)();
-  $('#pw').onsubmit = run(async (e) => {
-    e.preventDefault();
-    await api('POST', '/api/password', { old: e.target.old.value, new: e.target.new.value });
-    toast('Password changed — please sign in again.');
-    S.user = null; S.ws?.close(); route();
-  });
-  $('#logout').onclick = run(async () => { await api('POST', '/api/logout'); S.user = null; S.ws?.close(); location.hash = '#/'; route(); });
 }
 
 run(route)();

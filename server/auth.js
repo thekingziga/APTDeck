@@ -54,13 +54,13 @@ export function parseCookies(header = '') {
     .map(([k, ...v]) => [k, safeDecode(v.join('='))]));
 }
 
-/** Returns {id, username, role} for a valid session cookie, else null. */
+/** Returns {id, username, role, totp} for a valid session cookie, else null. */
 export function userFromRequest(req) {
   const token = parseCookies(req.headers.cookie)[COOKIE];
   if (!token) return null;
-  const row = db.prepare(`SELECT u.id, u.username, u.role FROM sessions s JOIN users u ON u.id = s.user_id
+  const row = db.prepare(`SELECT u.id, u.username, u.role, u.totp_secret IS NOT NULL AS totp FROM sessions s JOIN users u ON u.id = s.user_id
     WHERE s.token_hash = ? AND s.expires_at > ?`).get(sha256(token), now());
-  return row ? { id: row.id, username: row.username, role: row.role } : null;
+  return row ? { id: row.id, username: row.username, role: row.role, totp: !!row.totp } : null;
 }
 
 export function sessionCookie(token, secure) {

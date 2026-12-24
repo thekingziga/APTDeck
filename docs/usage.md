@@ -82,7 +82,7 @@ Admins add people under **Settings → Team**.
 Job output is visible to everyone who can sign in, so avoid commands that print secrets.
 People in `DISCORD_ALLOWED_USERS` can use every bot command, whatever their role on the website.
 
-**Forgot a password?** An admin can set a new one. If no admin can sign in, run this on the hub:
+**Two-factor login:** Settings → My account. **Forgot a password or lost the phone?** Another admin can fix it under Team. If no admin can sign in, run this on the hub:
 ```bash
 docker exec aptdeck node server/reset-password.js <username>
 ```
